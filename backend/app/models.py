@@ -1,0 +1,183 @@
+"""Database tables.
+
+runs / run_events  - each analysis run and every event streamed to the browser
+decisions          - every candidate the agents judged (TAKE / WAIT / SKIP / NO_SETUP)
+trades             - trades you actually recorded (paper or real)
+lessons            - repeated mistakes mined from the journal; the Betrayer checks them
+calendar_events    - results dates, RBI policy, etc. that you add
+weekly_reports     - cached weekly report snapshots
+iv_history         - daily ATM IV per underlying (builds IV percentile over time)
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timezone
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .db import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:16]
+
+
+class Run(Base):
+    __tablename__ = "runs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued|running|paused|completed|failed
+    inputs: Mapped[dict] = mapped_column(JSON, default=dict)
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    interrupt: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    pause_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    data_mode: Mapped[str] = mapped_column(String(16), default="demo")
+    llm_mode: Mapped[str] = mapped_column(String(16), default="offline")
+
+
+class RunEvent(Base):
+    __tablename__ = "run_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(32), ForeignKey("runs.id", ondelete="CASCADE"), index=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    type: Mapped[str] = mapped_column(String(32))
+    agent: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Decision(Base):
+    __tablename__ = "decisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    run_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("runs.id", ondelete="SET NULL"), index=True, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    underlying: Mapped[str] = mapped_column(String(32))
+    instrument_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    contract: Mapped[str | None] = mapped_column(String(96), nullable=True)
+    strategy: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    direction: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    setup_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    decision: Mapped[str] = mapped_column(String(16))  # TAKE|WAIT|SKIP|NO_SETUP
+    decided_by: Mapped[str] = mapped_column(String(16), default="judge")  # judge|gate|verifier|decision_maker
+    entry: Mapped[float | None] = mapped_column(Float, nullable=True)
+    stop: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target: Mapped[float | None] = mapped_column(Float, nullable=True)
+    time_stop_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lots: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lot_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_loss: Mapped[float | None] = mapped_column(Float, nullable=True)
+    capital_used: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reward_risk: Mapped[float | None] = mapped_column(Float, nullable=True)
+    expected_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    fatal_objections: Mapped[int] = mapped_column(Integer, default=0)
+    objections: Mapped[list] = mapped_column(JSON, default=list)
+    thesis: Mapped[dict] = mapped_column(JSON, default=dict)
+    verdict: Mapped[dict] = mapped_column(JSON, default=dict)
+    qa_log: Mapped[list] = mapped_column(JSON, default=list)
+    outcome_status: Mapped[str] = mapped_column(String(16), default="pending")  # pending|evaluated|unavailable|na
+    outcome_r: Mapped[float | None] = mapped_column(Float, nullable=True)
+    outcome_detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Trade(Base):
+    __tablename__ = "trades"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    decision_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("decisions.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    underlying: Mapped[str] = mapped_column(String(32))
+    instrument_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    contract: Mapped[str] = mapped_column(String(96))
+    strategy: Mapped[str] = mapped_column(String(16))
+    setup_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    mode: Mapped[str] = mapped_column(String(8), default="paper")  # paper|real
+    entry_price: Mapped[float] = mapped_column(Float)
+    entry_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    lots: Mapped[int] = mapped_column(Integer)
+    lot_size: Mapped[int] = mapped_column(Integer)
+    stop: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target: Mapped[float | None] = mapped_column(Float, nullable=True)
+    time_stop_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    exit_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    exit_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(8), default="open")  # open|closed
+    charges: Mapped[float] = mapped_column(Float, default=0.0)
+    pnl: Mapped[float | None] = mapped_column(Float, nullable=True)
+    r_multiple: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    overrode_verdict: Mapped[str | None] = mapped_column(String(16), nullable=True)  # judge verdict you overrode
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Lesson(Base):
+    __tablename__ = "lessons"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    key: Mapped[str] = mapped_column(String(160), unique=True)
+    condition: Mapped[list] = mapped_column(JSON, default=list)
+    text: Mapped[str] = mapped_column(Text)
+    n: Mapped[int] = mapped_column(Integer, default=0)
+    losses: Mapped[int] = mapped_column(Integer, default=0)
+    loss_rate: Mapped[float] = mapped_column(Float, default=0.0)
+    avg_r: Mapped[float] = mapped_column(Float, default=0.0)
+    severity: Mapped[str] = mapped_column(String(8), default="major")  # major|fatal
+    sources: Mapped[dict] = mapped_column(JSON, default=dict)  # counts by source (trade/simulated)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    muted: Mapped[bool] = mapped_column(Boolean, default=False)
+    times_triggered: Mapped[int] = mapped_column(Integer, default=0)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CalendarEvent(Base):
+    __tablename__ = "calendar_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    symbol: Mapped[str] = mapped_column(String(32), default="*")  # "*" = market-wide (RBI, Fed, Budget)
+    date: Mapped[date] = mapped_column(Date, index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # results|dividend|rbi|fed|budget|expiry|other
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+
+class WeeklyReport(Base):
+    __tablename__ = "weekly_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    week_start: Mapped[date] = mapped_column(Date, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class IVHistory(Base):
+    __tablename__ = "iv_history"
+    __table_args__ = (UniqueConstraint("day", "underlying", name="uq_iv_day_underlying"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    underlying: Mapped[str] = mapped_column(String(32), index=True)
+    atm_iv: Mapped[float] = mapped_column(Float)

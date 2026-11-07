@@ -1,0 +1,135 @@
+"""The six entry setups Agent 1 tests on every underlying (each in both directions)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import numpy as np
+import pandas as pd
+
+from . import indicators as ind
+
+SETUP_INFO: dict[str, dict] = {
+    "ema_cross": {
+        "name": "EMA 20/50 crossover", "family": "trend",
+        "what": "Buys when the 20-day average price crosses above the 50-day average; sells short when it crosses below.",
+        "use": "Catching the start of a new trend that lasts weeks. Works best in trending markets; gives many false signals when prices move sideways.",
+        "rules": "Signal at the close, entry at next open, stop 1.5x ATR, target 2x the risk, exit after the holding period.",
+    },
+    "breakout_20d": {
+        "name": "20-day breakout", "family": "breakout",
+        "what": "Buys when the close breaks above the highest high of the last 20 days; shorts below the 20-day low.",
+        "use": "Riding strong moves out of a range, often after news or results. Fails when breakouts quickly fall back (false breakouts).",
+        "rules": "Signal at the close, entry at next open, stop 1.5x ATR, target 2x the risk, exit after the holding period.",
+    },
+    "rsi_reversal": {
+        "name": "RSI reversal", "family": "mean reversion",
+        "what": "Buys when RSI(14) climbs back above 30 after being oversold; shorts when it drops back below 70 after being overbought.",
+        "use": "Buying dips and selling rallies inside a range. Dangerous in strong trends, where oversold can keep getting more oversold.",
+        "rules": "Signal at the close, entry at next open, stop 1.5x ATR, target 2x the risk, exit after the holding period.",
+    },
+    "macd_trend": {
+        "name": "MACD cross with trend filter", "family": "momentum",
+        "what": "Buys when the MACD line crosses above its signal line while price is above the 50-day average (and the reverse for shorts).",
+        "use": "Joining an existing trend after a pause. The trend filter avoids buying momentum against the bigger trend.",
+        "rules": "Signal at the close, entry at next open, stop 1.5x ATR, target 2x the risk, exit after the holding period.",
+    },
+    "supertrend_flip": {
+        "name": "Supertrend flip", "family": "trend",
+        "what": "Supertrend (10, 3) is an ATR-based trailing line. A flip from below price to above (or the reverse) marks a trend change.",
+        "use": "Clear trend-change signals with a built-in volatility buffer. Lags at turning points and whipsaws in choppy markets.",
+        "rules": "Signal at the close, entry at next open, stop 1.5x ATR, target 2x the risk, exit after the holding period.",
+    },
+    "squeeze_breakout": {
+        "name": "Bollinger squeeze breakout", "family": "volatility",
+        "what": "Waits for the Bollinger Bands to get unusually narrow (a quiet period), then trades the first close outside the bands.",
+        "use": "Quiet markets often come before big moves. Useful before events, but the first break can be a fake-out.",
+        "rules": "Squeeze = band width within 10% of its 120-day low in the last 5 days. Same entry, stop and target rules as the others.",
+    },
+}
+
+# Plain-English help for every other test, shown behind the (i) buttons in the UI.
+TEST_INFO: dict[str, dict] = {
+    "context.trend": {"name": "Trend", "what": "Compares the price with its 50- and 200-day averages and the slope of the 50-day average.",
+                      "use": "Trades that go with the bigger trend usually have better odds."},
+    "context.volatility": {"name": "Volatility", "what": "Recent volatility (HV20) and where it ranks in the last year; IV percentile once 60 days of IV history are logged.",
+                           "use": "High volatility means bigger swings: smaller size, wider stops, pricier options."},
+    "context.gaps": {"name": "Gap risk", "what": "How often the stock opened more than 1% away from the previous close in the last year, and the worst gap.",
+                     "use": "Overnight gaps can jump straight past your stop when you hold positions overnight."},
+    "context.relative": {"name": "Relative strength", "what": "The stock's 20-day return minus Nifty's 20-day return.",
+                         "use": "Buying a stock that is beating the index (or shorting one that lags) adds a tailwind."},
+    "similar_days": {"name": "Similar past days", "what": "Finds the 25 past days that looked most like today (trend, RSI, volatility, distance from the 20-day high) and shows what happened next.",
+                     "use": "A quick history check: did similar situations usually go up or down over your holding period?"},
+    "option.implied_move": {"name": "Implied vs historical move", "what": "The move the ATM straddle is pricing in by expiry, compared with the stock's real moves over the same number of days.",
+                            "use": "If options price a bigger move than usually happens, buyers are overpaying."},
+    "option.contract": {"name": "Option contract tests", "what": "Odds of finishing past breakeven, odds of hitting the target within the hold, time decay over the hold, IV vs realised volatility, and a what-if P&L grid.",
+                        "use": "Checks whether this specific strike and expiry give the idea a fair chance."},
+    "verdict": {"name": "Strategy verdict", "what": "Working: grade A or B and profitable on recent data. Weak: grade C, or profitable overall but not recently. Not working: grade D or losing money.",
+                "use": "Only 'working' strategies with a signal today can be proposed with confidence."},
+}
+
+
+def strategy_verdict(m: dict) -> str:
+    """Simple success label for a tested strategy."""
+    if m.get("n", 0) < 10:
+        return "not enough trades"
+    if m.get("grade") in ("A", "B") and m.get("oos_avg_r", 0) > 0:
+        return "working"
+    if m.get("avg_r", 0) > 0:
+        return "weak"
+    return "not working"
+
+
+def ema_cross(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    fast, slow = ind.ema(df["close"], 20), ind.ema(df["close"], 50)
+    return ind.crossed_above(fast, slow), ind.crossed_below(fast, slow)
+
+
+def breakout_20d(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    hi = df["high"].rolling(20).max().shift(1)
+    lo = df["low"].rolling(20).min().shift(1)
+    c = df["close"]
+    long_ = (c > hi) & (c.shift(1) <= hi.shift(1))
+    short = (c < lo) & (c.shift(1) >= lo.shift(1))
+    return long_.fillna(False).to_numpy(), short.fillna(False).to_numpy()
+
+
+def rsi_reversal(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    r = ind.rsi(df["close"], 14)
+    thirty, seventy = pd.Series(30.0, index=r.index), pd.Series(70.0, index=r.index)
+    return ind.crossed_above(r, thirty), ind.crossed_below(r, seventy)
+
+
+def macd_trend(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    line, sig = ind.macd(df["close"])
+    trend = ind.ema(df["close"], 50)
+    up = ind.crossed_above(line, sig) & (df["close"] > trend).to_numpy()
+    down = ind.crossed_below(line, sig) & (df["close"] < trend).to_numpy()
+    return up, down
+
+
+def supertrend_flip(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    d = ind.supertrend(df["high"], df["low"], df["close"], 10, 3.0)
+    prev = np.roll(d, 1)
+    prev[0] = d[0]
+    return (d == 1) & (prev == -1), (d == -1) & (prev == 1)
+
+
+def squeeze_breakout(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    _, upper, lower, width = ind.bollinger(df["close"], 20, 2.0)
+    squeeze = width <= width.rolling(120, min_periods=60).min() * 1.10
+    recent = squeeze.rolling(5, min_periods=1).max().astype(bool)
+    c = df["close"]
+    long_ = recent & (c > upper) & (c.shift(1) <= upper.shift(1))
+    short = recent & (c < lower) & (c.shift(1) >= lower.shift(1))
+    return long_.fillna(False).to_numpy(), short.fillna(False).to_numpy()
+
+
+SETUPS: dict[str, Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray]]] = {
+    "ema_cross": ema_cross,
+    "breakout_20d": breakout_20d,
+    "rsi_reversal": rsi_reversal,
+    "macd_trend": macd_trend,
+    "supertrend_flip": supertrend_flip,
+    "squeeze_breakout": squeeze_breakout,
+}

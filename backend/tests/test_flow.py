@@ -1,0 +1,90 @@
+import time
+import pytest
+from fastapi.testclient import TestClient
+
+H = {"X-App-Key": "test-key"}
+
+
+@pytest.fixture(scope="module")
+def client():
+    import app.agents.graph as graph_mod
+    real = graph_mod.analyze_underlying
+
+    def forced(symbol, df, *a, **k):  # make one setup active and "working" so the full debate runs
+        rep = real(symbol, df, *a, **k)
+        s = max(rep["setups"], key=lambda r: r["n"] if r["direction"] == "long" else -1)
+        s.update(signal_active=True, verdict="working", grade="A", oos_avg_r=0.3, oos_win_rate=0.5, oos_n=12)
+        rep["best_long"], rep["active"] = s, [s["test_id"]]
+        return rep
+
+    graph_mod.analyze_underlying = forced
+    from app.main import app
+    with TestClient(app) as c:
+        yield c
+    graph_mod.analyze_underlying = real
+
+
+def wait(client, rid, states, timeout=120):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        st = client.get(f"/runs/{rid}", headers=H).json()
+        if st["status"] in states:
+            return st
+        time.sleep(0.3)
+    raise AssertionError(f"timeout, last status {st['status']}")
+
+
+def test_auth_required(client):
+    assert client.get("/runs").status_code == 401
+
+
+def test_full_debate_with_pause_and_question(client):
+    r = client.post("/runs", headers=H, json={"capital": 300000, "risk_pct": 2, "hold_days": 3,
+                                              "universe": ["RELIANCE", "INFY", "NIFTY"], "max_candidates": 1})
+    rid = r.json()["id"]
+    st = wait(client, rid, {"paused", "completed", "failed"})
+    assert st["status"] in ("paused", "completed"), st.get("error")
+    events = client.get(f"/runs/{rid}/events", headers=H).json()["events"]
+    types = {e["type"] for e in events}
+    assert {"budget", "test", "live", "agent_done"} <= types
+    if st["status"] == "paused":
+        assert st["interrupt"]["stage"] == "risk_gate"
+        assert "betrayer" in {e["agent"] for e in events if e["type"] == "agent_done"}
+        client.post(f"/runs/{rid}/resume", headers=H, json={"action": "ask", "question": "what if I hold for 5 days?"})
+        st = wait(client, rid, {"paused", "failed"})
+        ev2 = client.get(f"/runs/{rid}/events", headers=H).json()["events"]
+        qa = [e for e in ev2 if e["type"] == "qa_answer"]
+        assert qa and "WHAT-IF" in qa[-1]["payload"]["item"]["answer"]
+        client.post(f"/runs/{rid}/resume", headers=H, json={"action": "continue"})
+        st = wait(client, rid, {"completed", "failed"})
+    assert st["status"] == "completed", st.get("error")
+    res = st["summary"]["results"]
+    assert res and res[0]["decision"] in ("TAKE", "WAIT", "SKIP", "NO_SETUP")
+
+
+def test_seed_lessons_and_weekly_report(client):
+    out = client.post("/demo/seed", headers=H).json()
+    assert out["decisions"] == 70
+    lessons = client.get("/lessons", headers=H).json()
+    texts = " ".join(l["text"] for l in lessons if l["active"])
+    assert "the day before results" in texts, texts
+    rep = client.get("/reports/weekly", headers=H).json()
+    for k in ("trades", "judge", "betrayer", "setups", "insights"):
+        assert k in rep
+    weeks = client.get("/reports/weeks", headers=H).json()
+    assert len(weeks) >= 5
+    prev = client.get("/reports/weekly", headers=H, params={"week_start": weeks[2]}).json()
+    assert prev["trades"]["closed"] >= 1
+
+
+def test_journal_trade_round_trip(client):
+    t = client.post("/trades", headers=H, json={"underlying": "INFY", "contract": "INFY test", "strategy": "BUY_STOCK",
+                                                "entry_price": 100, "lots": 10, "lot_size": 1, "stop": 95, "target": 110}).json()
+    closed = client.post(f"/trades/{t['id']}/close", headers=H, json={"exit_price": 110, "charges": 10}).json()["trade"]
+    assert closed["pnl"] == 90 and closed["r_multiple"] == 1.8
+
+
+def test_calendar_and_quotes(client):
+    assert client.post("/calendar", headers=H, json={"symbol": "INFY", "date": "2030-01-10", "kind": "results"}).status_code == 200
+    q = client.get("/quotes", headers=H, params={"keys": "DEMO_EQ|INFY"}).json()
+    assert q["DEMO_EQ|INFY"]["ltp"] > 0

@@ -1,0 +1,16 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+sqlalchemy>=2.0
+psycopg[binary]>=3.2
+psycopg-pool>=3.2
+pydantic>=2.8
+pydantic-settings>=2.4
+httpx>=0.27
+numpy>=2.0
+pandas>=2.2
+ijson>=3.3
+langgraph>=1.2,<2
+langgraph-checkpoint-postgres>=3.0
+langchain>=1.0
+langchain-core>=1.0
+langchain-google-genai>=4.0

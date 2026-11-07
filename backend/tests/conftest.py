@@ -1,0 +1,8 @@
+import os, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+_db = os.path.join(tempfile.mkdtemp(), "test.db")
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{_db}")
+os.environ["DATA_MODE"] = "demo"
+os.environ["LLM_MODE"] = "offline"
+os.environ["OFFLINE_STREAM_DELAY"] = "0"
+os.environ["APP_API_KEY"] = "test-key"

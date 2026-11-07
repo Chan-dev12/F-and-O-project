@@ -1,0 +1,442 @@
+"""The debate as a LangGraph state machine.
+
+prepare -> next_candidate -> [pause?] -> decision_maker (+verifier) -> [pause?] -> betrayer
+        -> rebuttal (only for fatal objections) -> [review pause before verdict] -> risk_gate -> judge
+        -> record -> next_candidate ... -> END
+
+Pauses use LangGraph `interrupt()`. While paused the user can ask any number of questions
+(answer node) and then continue. Every agent turn starts with a fresh live price snapshot.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime
+from typing import Any, TypedDict
+
+import pandas as pd
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+from sqlalchemy import select
+
+from ..config import Settings
+from ..db import session_scope
+from ..engine.budget import FilterInputs, run_budget_filter
+from ..engine.lab import analyze_underlying, candidate_score, flatten, option_report
+from ..market.base import IST, MarketData, now_ist, today_ist
+from ..market.live import LivePrices
+from ..models import CalendarEvent, Decision, IVHistory, Run
+from ..learning import lessons as lessons_mod
+from ..learning.tags import events_in_window, trade_tags
+from . import prompts as P
+from . import whatif
+from .brains import Brains
+from .llm import LLMUnavailable
+from .risk_gate import check as gate_check
+from .risk_gate import journal_state
+from .schemas import Evidence, Objection, Thesis, Verdict
+from .verifier import check_evidence, verify
+
+log = logging.getLogger(__name__)
+
+
+class DebateState(TypedDict, total=False):
+    run_id: str
+    inputs: dict
+    candidates: list[dict]
+    queue: list[int]
+    current: int | None
+    verified: dict | None
+    objections: list[dict]
+    pre_mortem: str
+    rebuttal: list[dict]
+    gate: dict | None
+    verdict: dict | None
+    lessons: list[dict]
+    tags: list[str]
+    qa_log: list[dict]
+    pausing: bool
+    pause_action: str | None
+    pending_question: str | None
+    resume_to: str
+    review_pending: bool
+    results: list[dict]
+    funnel: dict
+
+
+class Services:
+    def __init__(self, settings: Settings, md: MarketData, live: LivePrices, brains: Brains):
+        self.s, self.md, self.live, self.brains = settings, md, live, brains
+        self.cache: dict[str, dict] = {}  # run_id -> {"candles": {...}, "chains": {...}}
+
+    # candles/chains are kept outside the checkpointed state; rebuilt on demand after a restart
+    def candles(self, run_id: str, symbol: str, key: str) -> pd.DataFrame:
+        c = self.cache.setdefault(run_id, {"candles": {}, "chains": {}})
+        if symbol not in c["candles"]:
+            c["candles"][symbol] = self.md.daily_candles(key, self.s.history_years, symbol=symbol)
+        return c["candles"][symbol]
+
+    def chains(self, run_id: str, symbol: str, key: str, expiries: list[str]) -> dict:
+        c = self.cache.setdefault(run_id, {"candles": {}, "chains": {}})
+        got = c["chains"].setdefault(symbol, {})
+        for e in expiries:
+            if e and e not in got:
+                got[e] = self.md.option_chain(symbol, key, date.fromisoformat(e))
+        return got
+
+
+def _emit():
+    try:
+        return get_stream_writer()
+    except Exception:  # called outside a graph run (tests)
+        return lambda _e: None
+
+
+def _events_for(symbol: str, hold: int) -> list[dict]:
+    with session_scope() as db:
+        rows = db.scalars(select(CalendarEvent).where(CalendarEvent.date >= today_ist())).all()
+        evs = [{"symbol": r.symbol, "date": r.date.isoformat(), "kind": r.kind, "note": r.note} for r in rows]
+    return events_in_window(evs, symbol, today_ist(), hold)
+
+
+def build_graph(svc: Services, checkpointer):
+    s = svc.s
+
+    # ------------------------------------------------------------ helpers
+    def live_for(cand: dict, emit, agent: str) -> tuple[str, dict]:
+        keys = [cand["underlying_key"]] + [f["instrument_key"] for f in cand["fits"]]
+        snap = svc.live.snapshot(keys)
+        names = {cand["underlying_key"]: f"{cand['symbol']} spot", **{f["instrument_key"]: f["trading_symbol"] for f in cand["fits"]}}
+        live = {k: {**v, "name": names.get(k, k)} for k, v in snap.items()}
+        emit({"type": "live", "agent": agent, "prices": live})
+        return P.render_live(live, cand["snapshot_prices"]), live
+
+    def fail_soft(agent: str, exc: Exception, emit):
+        msg = f"{agent} could not run: {exc}"
+        log.warning(msg)
+        emit({"type": "agent_error", "agent": agent, "message": str(exc)})
+        return msg
+
+    # ------------------------------------------------------------ nodes
+    def prepare(state: DebateState) -> dict:
+        emit = _emit()
+        inp = state["inputs"]
+        run_id = state["run_id"]
+        fi = FilterInputs(capital=inp["capital"], risk_pct=inp["risk_pct"], tolerance_pct=inp["tolerance_pct"],
+                          hold_days=inp["hold_days"], allow_index_options=inp["allow_index_options"],
+                          allow_stock_options=inp["allow_stock_options"], allow_futures=inp["allow_futures"],
+                          allow_stocks=inp["allow_stocks"])
+        symbols = inp["universe"]
+        emit({"type": "stage", "stage": "data", "status": "start", "detail": f"Loading {len(symbols)} symbols"})
+        contracts = svc.md.contracts(symbols)
+        today = today_ist()
+        index_df = None
+        idx = contracts.get(s.index_symbol) or svc.md.contracts([s.index_symbol]).get(s.index_symbol) or []
+        if idx:
+            try:
+                index_df = svc.candles(run_id, s.index_symbol, idx[0].underlying_key)
+            except Exception as exc:
+                emit({"type": "progress", "msg": f"Index candles unavailable: {exc}"})
+        emit({"type": "stage", "stage": "data", "status": "done"})
+        emit({"type": "stage", "stage": "filter", "status": "start", "detail": "Checking capital, risk and lot sizes"})
+        built, funnel = [], {"symbols": len(symbols), "examined": 0, "fitting": 0, "with_signal": 0, "debated": 0}
+        prepared = []
+        for sym in symbols:
+            cons = contracts.get(sym) or []
+            if not cons:
+                emit({"type": "budget", "symbol": sym, "summary": {"symbol": sym, "examined": 0, "fits": 0,
+                                                                   "rejects": {"symbol not found": 1}}})
+                continue
+            key = next((c.underlying_key for c in cons if c.instrument_type != "EQ"), cons[0].underlying_key)
+            try:
+                candles = svc.candles(run_id, sym, key)
+                if len(candles) < 260:
+                    raise ValueError(f"only {len(candles)} daily candles")
+                br = run_budget_filter(svc.md, sym, cons, fi, s, today, candles)
+            except Exception as exc:
+                emit({"type": "budget", "symbol": sym, "summary": {"symbol": sym, "examined": 0, "fits": 0,
+                                                                   "rejects": {f"data error: {exc}"[:80]: 1}}})
+                continue
+            svc.cache[run_id]["chains"][sym] = br.chains
+            funnel["examined"] += br.examined
+            funnel["fitting"] += len(br.fits)
+            emit({"type": "budget", "symbol": sym, "summary": br.summary()})
+            if br.fits:
+                prepared.append((sym, key, candles, br))
+        emit({"type": "stage", "stage": "filter", "status": "done", "detail": funnel})
+        emit({"type": "stage", "stage": "tests", "status": "start", "detail": f"{len(prepared)} symbols have trades that fit"})
+        for sym, key, candles, br in prepared:
+            atm_iv = None
+            for chain in br.chains.values():
+                atm = chain.atm_strike()
+                ce, pe = (chain.quote(atm, "CE"), chain.quote(atm, "PE")) if atm else (None, None)
+                if ce and pe and ce.iv and pe.iv:
+                    atm_iv = (ce.iv + pe.iv) / 2
+                    break
+            iv_hist = _log_iv(sym, atm_iv)
+            rep = analyze_underlying(sym, candles, index_df, inp["hold_days"], emit, iv_hist, atm_iv)
+            opts = option_report(rep, br, candles, today, s, inp["hold_days"], emit)
+            score = candidate_score(rep, opts)
+            used = {t["instrument_key"] for t in opts["contracts"] + opts["futures"]}
+            fits = [f for f in br.fits if f["instrument_key"] in used]
+            cand = {"symbol": sym, "underlying_key": key, "spot": br.spot, "report": rep, "options": opts,
+                    "fits": fits, "score": score, "events": _events_for(sym, inp["hold_days"]),
+                    "snapshot_prices": {f["instrument_key"]: f["entry_price"] for f in fits} | {key: br.spot},
+                    "snapshot_ts": now_ist().isoformat(timespec="seconds")}
+            if score > -99:
+                funnel["with_signal"] += 1
+                built.append(cand)
+        built.sort(key=lambda c: -c["score"])
+        top = built[: inp.get("max_candidates") or s.top_n]
+        funnel["debated"] = len(top)
+        emit({"type": "stage", "stage": "tests", "status": "done", "detail": funnel})
+        emit({"type": "candidates", "items": [{"symbol": c["symbol"], "score": c["score"],
+                                               "best_long": (c["report"]["best_long"] or {}).get("test_id"),
+                                               "best_short": (c["report"]["best_short"] or {}).get("test_id")} for c in top]})
+        for c in top:
+            svc.live.subscribe([c["underlying_key"]] + [f["instrument_key"] for f in c["fits"]])
+        return {"candidates": top, "queue": list(range(len(top))), "funnel": funnel, "results": [], "qa_log": []}
+
+    def next_candidate(state: DebateState) -> dict:
+        queue = list(state.get("queue") or [])
+        if not queue:
+            return {"current": None}
+        cur = queue.pop(0)
+        cand = state["candidates"][cur]
+        _emit()({"type": "candidate_start", "index": cur, "symbol": cand["symbol"]})
+        return {"current": cur, "queue": queue, "verified": None, "objections": [], "rebuttal": [], "gate": None,
+                "verdict": None, "lessons": [], "tags": [], "qa_log": [], "resume_to": "decision_maker",
+                "review_pending": False, "pausing": False, "pre_mortem": ""}
+
+    def check_pause(state: DebateState) -> dict:
+        requested = False
+        with session_scope() as db:
+            run = db.get(Run, state["run_id"])
+            if run and run.pause_requested:
+                run.pause_requested = False
+                requested = True
+        review = state.get("review_pending") and state.get("resume_to") == "risk_gate"
+        return {"pausing": bool(requested or review)}
+
+    def pause_gate(state: DebateState) -> dict:
+        cand = state["candidates"][state["current"]]
+        labels = {"decision_maker": "before the Decision Maker", "betrayer": "before the Betrayer",
+                  "risk_gate": "before the verdict"}
+        resp = interrupt({"stage": state["resume_to"], "where": labels.get(state["resume_to"], state["resume_to"]),
+                          "symbol": cand["symbol"], "qa_count": len(state.get("qa_log") or []),
+                          "message": "Paused. Ask the agents a question, or continue."})
+        if isinstance(resp, dict) and resp.get("action") == "ask" and (resp.get("question") or "").strip():
+            return {"pause_action": "ask", "pending_question": resp["question"].strip()[:500]}
+        return {"pause_action": "continue", "pausing": False, "review_pending": False}
+
+    def answer(state: DebateState) -> dict:
+        emit = _emit()
+        run_id, cand = state["run_id"], state["candidates"][state["current"]]
+        q = state["pending_question"]
+        verified = state.get("verified")
+        emit({"type": "qa_question", "question": q})
+        candles = svc.candles(run_id, cand["symbol"], cand["underlying_key"])
+        chains = svc.chains(run_id, cand["symbol"], cand["underlying_key"], [f.get("expiry") for f in cand["fits"] if f.get("kind") in ("CE", "PE")])
+        wi_text, wi_data = whatif.compute(whatif.parse(q), cand, verified, state["inputs"], candles, chains, s, today_ist())
+        live_text, _ = live_for(cand, emit, "qa")
+        context = "\n\n".join(x for x in [wi_text, live_text, P.render_thesis(verified) if verified and verified.get("thesis") else "",
+                                          P.render_objections(state.get("objections") or []), P.render_candidate(cand, state["inputs"])] if x)
+        try:
+            text = svc.brains.answer(q, context, emit)
+        except LLMUnavailable as exc:
+            text = fail_soft("qa", exc, emit)
+        item = {"question": q, "answer": text, "what_if": wi_data, "at": now_ist().isoformat(timespec="seconds")}
+        emit({"type": "qa_answer", "item": item})
+        return {"qa_log": (state.get("qa_log") or []) + [item], "pending_question": None}
+
+    def decision_maker(state: DebateState) -> dict:
+        emit = _emit()
+        cand, inputs = state["candidates"][state["current"]], state["inputs"]
+        emit({"type": "agent_start", "agent": "decision_maker", "symbol": cand["symbol"]})
+        live_text, live = live_for(cand, emit, "decision_maker")
+        try:
+            prose, thesis = svc.brains.decision_maker(cand, inputs, live_text, emit)
+        except LLMUnavailable as exc:
+            fail_soft("decision_maker", exc, emit)
+            thesis = Thesis(decision="NO_SETUP", no_setup_reason=f"LLM unavailable: {exc}")
+        v = verify(thesis, cand, flatten(cand), inputs, s, svc.md, live)
+        v["underlying"] = cand["symbol"]
+        emit({"type": "agent_done", "agent": "decision_maker", "data": thesis.model_dump()})
+        emit({"type": "verify", "data": {k: v[k] for k in v if k != "thesis"}})
+        return {"verified": v, "resume_to": "betrayer"}
+
+    def betrayer(state: DebateState) -> dict:
+        emit = _emit()
+        cand, inputs, v = state["candidates"][state["current"]], state["inputs"], state["verified"]
+        emit({"type": "agent_start", "agent": "betrayer", "symbol": cand["symbol"]})
+        evs = cand.get("events") or []
+        tags = trade_tags(v, cand, evs)
+        with session_scope() as db:
+            matched = lessons_mod.matching(db, tags)
+            if matched:
+                lessons_mod.mark_triggered(db, [m["id"] for m in matched])
+        emit({"type": "lessons", "items": matched, "tags": tags})
+        live_text, live = live_for(cand, emit, "betrayer")
+        try:
+            _, out = svc.brains.betrayer(cand, inputs, v, matched, live_text, emit)
+            objections = [o.model_dump() for o in out.objections]
+            pre_mortem = out.pre_mortem
+        except LLMUnavailable as exc:
+            fail_soft("betrayer", exc, emit)
+            objections, pre_mortem = [], ""
+        flat = flatten(cand)
+        for o in objections:  # the Betrayer must not invent numbers either
+            good, bad = check_evidence(o.get("evidence") or [], flat)
+            o["evidence"], o["bad_evidence"] = good, bad
+        raised = {o.get("lesson_key") for o in objections}
+        for l in matched:  # never let a matching lesson slip through
+            if l["key"] not in raised:
+                objections.append(Objection(id=f"O{len(objections) + 1}", severity=l["severity"], category="lesson",
+                                            claim=l["text"], lesson_key=l["key"]).model_dump() | {"added_by": "code"})
+        px = (live.get(v["instrument_key"]) or {}).get("ltp")
+        zone_lo, zone_hi = v["thesis"].get("entry_zone_low"), v["thesis"].get("entry_zone_high")
+        if px and zone_lo and zone_hi and not (zone_lo <= px <= zone_hi):
+            objections.append(Objection(id=f"O{len(objections) + 1}", severity="major", category="live_price",
+                                        claim=f"Live price {px:.2f} is outside the entry zone {zone_lo:.2f}-{zone_hi:.2f}.",
+                                        evidence=[Evidence(test_id="live", metric="ltp", value=px)]).model_dump() | {"added_by": "code"})
+        emit({"type": "agent_done", "agent": "betrayer", "data": {"objections": objections, "pre_mortem": pre_mortem}})
+        return {"objections": objections, "pre_mortem": pre_mortem, "lessons": matched, "tags": tags}
+
+    def rebuttal(state: DebateState) -> dict:
+        emit = _emit()
+        cand = state["candidates"][state["current"]]
+        emit({"type": "agent_start", "agent": "rebuttal", "symbol": cand["symbol"]})
+        live_text, _ = live_for(cand, emit, "rebuttal")
+        try:
+            _, out = svc.brains.rebuttal(cand, state["inputs"], state["verified"], state["objections"], live_text, emit)
+            items = [i.model_dump() for i in out.items]
+        except LLMUnavailable as exc:
+            fail_soft("rebuttal", exc, emit)
+            items = []
+        emit({"type": "agent_done", "agent": "rebuttal", "data": {"items": items}})
+        return {"rebuttal": items}
+
+    def debate_done(state: DebateState) -> dict:
+        return {"resume_to": "risk_gate", "review_pending": bool(state["inputs"].get("review_before_verdict", True))}
+
+    def risk_gate(state: DebateState) -> dict:
+        emit = _emit()
+        with session_scope() as db:
+            js = journal_state(db)
+        g = gate_check(state["verified"], state["inputs"], js, s)
+        emit({"type": "gate", "data": g})
+        if not g["passed"]:
+            failed = [r for r in g["rules"] if not r["ok"]]
+            v = Verdict(decision="SKIP", confidence=0.0, summary="Blocked by the risk gate: " + "; ".join(f"{r['rule']} ({r['detail']})" for r in failed),
+                        top_risk=failed[0]["rule"]).model_dump() | {"decided_by": "gate"}
+            return {"gate": g, "verdict": v}
+        return {"gate": g}
+
+    def judge(state: DebateState) -> dict:
+        emit = _emit()
+        cand, v = state["candidates"][state["current"]], state["verified"]
+        emit({"type": "agent_start", "agent": "judge", "symbol": cand["symbol"]})
+        live_text, live = live_for(cand, emit, "judge")
+        try:
+            _, verdict = svc.brains.judge(cand, state["inputs"], v, state["objections"], state.get("rebuttal") or [],
+                                          state.get("qa_log") or [], live_text, emit)
+            out = verdict.model_dump()
+        except LLMUnavailable as exc:
+            fail_soft("judge", exc, emit)
+            out = Verdict(decision="SKIP", summary=f"Judge unavailable ({exc}); defaulting to SKIP.").model_dump()
+        notes = []
+        fatal_ids = {o["id"] for o in state["objections"] if o["severity"] == "fatal"}
+        ruled = {r["objection_id"]: r["status"] for r in out["rulings"]}
+        unresolved_fatal = [i for i in fatal_ids if ruled.get(i, "unresolved") == "unresolved"]
+        if unresolved_fatal and out["decision"] != "SKIP":
+            notes.append(f"Changed to SKIP: fatal objection(s) {', '.join(sorted(unresolved_fatal))} unresolved.")
+            out["decision"] = "SKIP"
+        px = (live.get(v["instrument_key"]) or {}).get("ltp")
+        lo, hi = v["thesis"].get("entry_zone_low"), v["thesis"].get("entry_zone_high")
+        if out["decision"] == "TAKE" and px and lo and hi and not (lo <= px <= hi):
+            notes.append(f"Changed to WAIT: live price {px:.2f} is outside the entry zone.")
+            out["decision"], out["wait_trigger"] = "WAIT", f"Price back inside {lo:.2f}-{hi:.2f}"
+        if out["decision"] == "WAIT" and not out.get("wait_trigger"):
+            out["wait_trigger"] = f"Price inside the entry zone {lo}-{hi} with the setup still active"
+        out.update({"decided_by": "judge", "code_notes": notes, "unresolved_fatal": len(unresolved_fatal), "live_price": px})
+        emit({"type": "agent_done", "agent": "judge", "data": out})
+        return {"verdict": out}
+
+    def record(state: DebateState) -> dict:
+        emit = _emit()
+        cand, v = state["candidates"][state["current"]], state.get("verified") or {}
+        verdict = state.get("verdict")
+        if v.get("status") != "PROPOSE":
+            decision, by = "NO_SETUP", "decision_maker" if not v.get("notes") else "verifier"
+        else:
+            decision, by = verdict["decision"], verdict.get("decided_by", "judge")
+        tags = state.get("tags") or (trade_tags(v, cand, cand.get("events") or []) if v.get("status") == "PROPOSE" else [])
+        with session_scope() as db:
+            row = Decision(
+                run_id=state["run_id"], underlying=cand["symbol"], instrument_key=v.get("instrument_key"),
+                contract=v.get("contract"), strategy=v.get("strategy"), direction=v.get("direction"),
+                setup_id=v.get("setup_id"), decision=decision, decided_by=by, entry=v.get("entry"), stop=v.get("stop"),
+                target=v.get("target"), time_stop_days=v.get("time_stop_days"), lots=v.get("lots"),
+                lot_size=v.get("lot_size"), max_loss=v.get("max_loss"), capital_used=v.get("capital_used"),
+                reward_risk=v.get("reward_risk"), expected_value=v.get("expected_value"),
+                confidence=(verdict or {}).get("confidence"), tags=tags,
+                fatal_objections=sum(1 for o in state.get("objections") or [] if o["severity"] == "fatal"),
+                objections=state.get("objections") or [], thesis=v, verdict=verdict or {}, qa_log=state.get("qa_log") or [],
+                outcome_status="pending" if v.get("status") == "PROPOSE" else "na",
+            )
+            db.add(row)
+            db.flush()
+            decision_id = row.id
+        result = {"decision_id": decision_id, "symbol": cand["symbol"], "decision": decision, "decided_by": by,
+                  "contract": v.get("contract"), "instrument_key": v.get("instrument_key"), "strategy": v.get("strategy"),
+                  "entry": v.get("entry"), "stop": v.get("stop"), "target": v.get("target"), "lots": v.get("lots"),
+                  "lot_size": v.get("lot_size"), "max_loss": v.get("max_loss"), "capital_used": v.get("capital_used"),
+                  "reward_risk": v.get("reward_risk"), "expected_value": v.get("expected_value"),
+                  "confidence": (verdict or {}).get("confidence"), "summary": (verdict or {}).get("summary") or "; ".join(v.get("notes") or []),
+                  "top_risk": (verdict or {}).get("top_risk"), "wait_trigger": (verdict or {}).get("wait_trigger"),
+                  "time_stop_days": v.get("time_stop_days"), "unresolved_fatal": (verdict or {}).get("unresolved_fatal", 0)}
+        emit({"type": "verdict", "data": result})
+        return {"results": (state.get("results") or []) + [result]}
+
+    # ------------------------------------------------------------ wiring
+    g = StateGraph(DebateState)
+    for name, fn in [("prepare", prepare), ("next_candidate", next_candidate), ("check_pause", check_pause),
+                     ("pause_gate", pause_gate), ("answer", answer), ("decision_maker", decision_maker),
+                     ("betrayer", betrayer), ("rebuttal", rebuttal), ("debate_done", debate_done),
+                     ("risk_gate", risk_gate), ("judge", judge), ("record", record)]:
+        g.add_node(name, fn)
+    g.add_edge(START, "prepare")
+    g.add_edge("prepare", "next_candidate")
+    g.add_conditional_edges("next_candidate", lambda st: END if st.get("current") is None else "check_pause")
+    g.add_conditional_edges("check_pause", lambda st: "pause_gate" if st.get("pausing") else st["resume_to"])
+    g.add_conditional_edges("pause_gate", lambda st: "answer" if st.get("pause_action") == "ask" else st["resume_to"])
+    g.add_edge("answer", "pause_gate")
+    g.add_conditional_edges("decision_maker",
+                            lambda st: "check_pause" if (st.get("verified") or {}).get("status") == "PROPOSE" else "record")
+    g.add_conditional_edges("betrayer",
+                            lambda st: "rebuttal" if any(o["severity"] == "fatal" for o in st.get("objections") or []) else "debate_done")
+    g.add_edge("rebuttal", "debate_done")
+    g.add_edge("debate_done", "check_pause")
+    g.add_conditional_edges("risk_gate", lambda st: "record" if st.get("verdict") else "judge")
+    g.add_edge("judge", "record")
+    g.add_edge("record", "next_candidate")
+    return g.compile(checkpointer=checkpointer)
+
+
+def _log_iv(symbol: str, atm_iv: float | None) -> list[float]:
+    """Store today's ATM IV and return the history (for IV percentile once 60+ days exist)."""
+    today = today_ist()
+    with session_scope() as db:
+        if atm_iv:
+            row = db.scalar(select(IVHistory).where(IVHistory.day == today, IVHistory.underlying == symbol))
+            if row:
+                row.atm_iv = atm_iv
+            else:
+                db.add(IVHistory(day=today, underlying=symbol, atm_iv=atm_iv))
+        rows = db.scalars(select(IVHistory.atm_iv).where(IVHistory.underlying == symbol).order_by(IVHistory.day)).all()
+    return list(rows)
+
+
+__all__ = ["build_graph", "Services", "DebateState"]
+_ = (Any, datetime, IST)

@@ -1,0 +1,455 @@
+"use client";
+
+import { use, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { api, openStream, post } from "@/lib/api";
+import { pct, pctRaw, price, rMult, rupees, setupLabel, strategyLabel } from "@/lib/format";
+import Info, { InfoText, VerdictChip } from "@/components/Info";
+import TradeDialog from "@/components/TradeDialog";
+import { useDesk } from "@/components/Shell";
+
+type Turn = {
+  id: number;
+  kind: "case" | "doubt" | "rebuttal" | "judge" | "you" | "answer" | "system";
+  symbol?: string;
+  text: string;
+  open: boolean;
+  data?: any;
+  verify?: any;
+  lessons?: any[];
+  live?: Record<string, any>;
+  models?: string;
+};
+type S = {
+  status: string;
+  stage: string;
+  doneStages: string[];
+  funnel: any;
+  budgets: Record<string, any>;
+  tests: Record<string, any[]>;
+  context: Record<string, any>;
+  options: Record<string, any>;
+  candidates: any[];
+  turns: Turn[];
+  results: any[];
+  paused: any;
+  error: string;
+  lastId: number;
+};
+
+const init: S = { status: "running", stage: "data", doneStages: [], funnel: null, budgets: {}, tests: {}, context: {}, options: {},
+  candidates: [], turns: [], results: [], paused: null, error: "", lastId: 0 };
+const KIND: Record<string, Turn["kind"]> = { decision_maker: "case", betrayer: "doubt", rebuttal: "rebuttal", judge: "judge", qa: "answer" };
+let seq = 0;
+
+function lastOpen(turns: Turn[], kind: Turn["kind"]) {
+  for (let i = turns.length - 1; i >= 0; i--) if (turns[i].kind === kind) return turns[i].open ? i : -1;
+  return -1;
+}
+
+function reducer(s: S, ev: { name: string; data: any }): S {
+  const { name, data } = ev;
+  const p = data?.payload ?? data;
+  const agent: string | undefined = data?.agent ?? p?.agent;
+  const turns = [...s.turns];
+  const upd = (i: number, patch: Partial<Turn>) => { turns[i] = { ...turns[i], ...patch }; };
+  const ensure = (kind: Turn["kind"], symbol?: string) => {
+    let i = lastOpen(turns, kind);
+    if (i < 0) { turns.push({ id: ++seq, kind, symbol, text: "", open: true }); i = turns.length - 1; }
+    return i;
+  };
+  const next = { ...s, lastId: data?.id ?? s.lastId };
+  switch (name) {
+    case "stage": {
+      const done = p.status === "done" ? Array.from(new Set([...s.doneStages, p.stage])) : s.doneStages;
+      return { ...next, stage: p.status === "done" ? s.stage : p.stage, doneStages: done, funnel: p.detail && typeof p.detail === "object" ? p.detail : s.funnel };
+    }
+    case "budget": return { ...next, budgets: { ...s.budgets, [p.symbol]: p.summary } };
+    case "test": return { ...next, tests: { ...s.tests, [p.symbol]: [...(s.tests[p.symbol] || []), p.test] } };
+    case "context": return { ...next, context: { ...s.context, [p.symbol]: { ...p.context, similar_days: p.similar_days } } };
+    case "option_tests": return { ...next, options: { ...s.options, [p.symbol]: p.data } };
+    case "candidates": return { ...next, candidates: p.items, stage: "debate", doneStages: Array.from(new Set([...s.doneStages, "data", "filter", "tests"])) };
+    case "candidate_start": turns.push({ id: ++seq, kind: "system", symbol: p.symbol, text: `Now debating ${p.symbol}`, open: false }); return { ...next, turns };
+    case "agent_start": { const k = KIND[p.agent]; turns.push({ id: ++seq, kind: k, symbol: p.symbol, text: "", open: true }); return { ...next, turns }; }
+    case "live": { const k = KIND[p.agent]; if (!k) return next; const i = ensure(k); upd(i, { live: p.prices }); return { ...next, turns }; }
+    case "token": { const k = KIND[agent || ""]; if (!k) return next; const i = ensure(k); upd(i, { text: turns[i].text + (p.text || "") }); return { ...next, turns }; }
+    case "token_reset": { const k = KIND[agent || ""]; const i = lastOpen(turns, k); if (i >= 0) upd(i, { text: "" }); return { ...next, turns }; }
+    case "llm_used": { const k = KIND[agent || ""]; const i = lastOpen(turns, k); if (i >= 0) upd(i, { models: `${p.model} with key ${p.key}` }); return { ...next, turns }; }
+    case "agent_done": { const k = KIND[p.agent]; const i = lastOpen(turns, k); if (i >= 0) upd(i, { data: p.data, open: false }); return { ...next, turns }; }
+    case "agent_error": { const k = KIND[p.agent]; const i = ensure(k); upd(i, { text: turns[i].text + `\n(${p.message})` }); return { ...next, turns }; }
+    case "verify": { for (let i = turns.length - 1; i >= 0; i--) if (turns[i].kind === "case") { upd(i, { verify: p.data }); break; } return { ...next, turns }; }
+    case "lessons": { const i = ensure("doubt"); upd(i, { lessons: p.items }); return { ...next, turns }; }
+    case "qa_question": turns.push({ id: ++seq, kind: "you", text: p.question, open: false }); return { ...next, turns };
+    case "qa_answer": { const i = ensure("answer"); upd(i, { open: false, data: p.item }); return { ...next, turns }; }
+    case "verdict": return { ...next, results: [...s.results, p.data], stage: "verdict", turns };
+    case "paused": return { ...next, status: "paused", paused: p.payload };
+    case "resumed": return { ...next, status: "running", paused: null };
+    case "pause_requested": return { ...next, status: "pausing" };
+    case "done": return { ...next, status: "completed", doneStages: ["data", "filter", "tests", "debate", "verdict"], funnel: p.funnel || s.funnel };
+    case "error": return { ...next, status: "failed", error: p.message };
+    case "end": return { ...next, status: data?.status || s.status };
+    default: return next;
+  }
+}
+
+const STAGES = [
+  ["data", "Market data"],
+  ["filter", "Budget filter"],
+  ["tests", "Strategy tests"],
+  ["debate", "Debate"],
+  ["verdict", "Verdict"],
+];
+
+export default function RunPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
+  const [s, dispatch] = useReducer(reducer, init);
+  const [meta, setMeta] = useState<any>(null);
+  const [run, setRun] = useState<any>(null);
+  const { watch, quotes } = useDesk();
+
+  useEffect(() => {
+    api(`/runs/${id}`).then(setRun).catch(() => {});
+    api("/meta").then(setMeta).catch(() => {});
+    const stop = openStream(`/runs/${id}/stream`, (name, data) => dispatch({ name, data }));
+    return stop;
+  }, [id]);
+
+  // put the debated instruments on the live tape
+  const watched = useMemo(() => {
+    const items: { key: string; name: string }[] = [];
+    for (const t of s.turns) for (const [k, v] of Object.entries<any>(t.live || {})) items.push({ key: k, name: v.name });
+    return items;
+  }, [s.turns]);
+  useEffect(() => { if (watched.length) watch(watched.slice(-6)); }, [watched, watch]);
+  useEffect(() => () => watch([]), [watch]);
+
+  const symbols = Object.keys(s.tests);
+  const stageIdx = STAGES.findIndex(([k]) => k === s.stage);
+
+  return (
+    <>
+      <div className="head">
+        <div>
+          <h1>The debate</h1>
+          <p className="lede">
+            {run ? <>Capital {rupees(run.inputs.capital)}, max loss {run.inputs.risk_pct}% ({rupees(run.inputs.capital * run.inputs.risk_pct / 100)}), holding {run.inputs.hold_days} days.</> : "Loading…"}
+            {run?.llm_mode === "offline" && " Agents are in offline mode: add a Gemini key on the backend for real AI arguments."}
+          </p>
+        </div>
+        {s.funnel && (
+          <div className="funnel" aria-label="What the filter found">
+            <span><b className="num">{s.funnel.examined ?? 0}</b>contracts checked</span>
+            <span><b className="num">{s.funnel.fitting ?? 0}</b>fit your budget</span>
+            <span><b className="num">{s.funnel.with_signal ?? 0}</b>with a live signal</span>
+            <span><b className="num">{s.funnel.debated ?? 0}</b>debated</span>
+          </div>
+        )}
+      </div>
+
+      <ol className="stages" aria-label="Progress">
+        {STAGES.map(([k, label], i) => {
+          const done = s.doneStages.includes(k) || (s.status === "completed");
+          const now = !done && i === stageIdx;
+          return (
+            <li key={k} className={`stage ${done ? "done" : ""} ${now ? "now" : ""}`} aria-current={now ? "step" : undefined}>
+              <span className="n">{i + 1}</span> {label}
+            </li>
+          );
+        })}
+      </ol>
+
+      {s.status === "failed" && <div className="panel" role="alert"><h3>The run stopped</h3><p>{s.error || run?.error}</p></div>}
+
+      <div className="grid-2">
+        <div className="stack">
+          <StrategyPanel symbols={symbols} s={s} meta={meta} />
+          <BudgetPanel budgets={s.budgets} />
+        </div>
+        <div>
+          <section className="panel">
+            <div className="panel-title">
+              <h2>Transcript</h2>
+              <span className="small">{s.status === "running" ? "Live" : s.status === "paused" ? "Paused" : s.status === "pausing" ? "Pausing at the next turn" : "Closed"}</span>
+            </div>
+            {s.turns.length === 0 && (
+              <p className="empty">
+                {s.candidates.length === 0 && s.status === "completed"
+                  ? "No strategy had a live signal that fits your budget today. That is a valid answer: no trade is better than a forced one."
+                  : "The agents speak once the strategy tests finish."}
+              </p>
+            )}
+            <div className="transcript">
+              {s.turns.map((t) => <TurnView key={t.id} t={t} />)}
+              {s.results.map((r) => <Seal key={r.decision_id} r={r} quotes={quotes} />)}
+            </div>
+            {(s.status === "running" || s.status === "paused" || s.status === "pausing") && <AskBar id={id} s={s} />}
+          </section>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function StrategyPanel({ symbols, s, meta }: { symbols: string[]; s: S; meta: any }) {
+  const [pick, setPick] = useState<string>("");
+  const sym = pick || s.candidates[0]?.symbol || symbols[0];
+  const rows = (s.tests[sym] || []) as any[];
+  const ctx = s.context[sym];
+  const info = meta?.strategy_info || {};
+  const tinfo: Record<string, InfoText> = meta?.test_info || {};
+  const counts = rows.reduce((a: any, r: any) => ({ ...a, [r.verdict]: (a[r.verdict] || 0) + 1 }), {});
+  return (
+    <section className="panel">
+      <div className="panel-title">
+        <h2>Every strategy, verified <Info info={tinfo.verdict} label="strategy verdicts" /></h2>
+        {symbols.length > 0 && (
+          <select className="select" style={{ width: "auto" }} value={sym} onChange={(e) => setPick(e.target.value)} aria-label="Symbol">
+            {symbols.map((x) => <option key={x} value={x}>{x}{s.candidates.some((c) => c.symbol === x) ? " (debated)" : ""}</option>)}
+          </select>
+        )}
+      </div>
+      {rows.length === 0 && <p className="small">Backtests appear here as each one finishes.</p>}
+      {rows.length > 0 && (
+        <>
+          <p className="small" style={{ marginTop: -6 }}>
+            {sym}: {counts["working"] || 0} working, {counts["weak"] || 0} weak, {counts["not working"] || 0} not working,
+            {" "}{counts["not enough trades"] || 0} with too few trades. Each is tested long and short over {rows[0]?.hold_days} days.
+          </p>
+          <div className="scroll-x">
+            <table className="table tight">
+              <thead>
+                <tr><th>Strategy</th><th>Result</th><th className="r">Grade</th><th className="r">Trades</th><th className="r">Win rate</th><th className="r">Avg R</th><th className="r">Recent R</th></tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.test_id} className={r.signal_active ? "active" : ""}>
+                    <td className="strat-name">
+                      {r.name}<Info info={info[r.setup]} label={r.name} />
+                      <span className="small">{r.direction === "long" ? "Long (buy)" : "Short (sell)"}</span>
+                      {r.signal_active && <div className="live-flag">Signal today</div>}
+                    </td>
+                    <td><VerdictChip verdict={r.verdict} /></td>
+                    <td className="r grade">{r.grade}</td>
+                    <td className="r num">{r.n}</td>
+                    <td className="r num">{pct(r.win_rate)}</td>
+                    <td className={`r num ${r.avg_r > 0 ? "up" : r.avg_r < 0 ? "down" : ""}`}>{rMult(r.avg_r)}</td>
+                    <td className={`r num ${r.oos_avg_r > 0 ? "up" : r.oos_avg_r < 0 ? "down" : ""}`}>{rMult(r.oos_avg_r)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {ctx && (
+        <div className="facts" style={{ maxWidth: "none", marginTop: 18 }}>
+          <div><span>Trend <Info info={tinfo["context.trend"]} /></span>{ctx.trend.label}, {pctRaw(ctx.trend.ret20_pct)} in 20 days</div>
+          <div><span>Volatility <Info info={tinfo["context.volatility"]} /></span>{ctx.volatility.label}, HV20 {pctRaw(ctx.volatility.hv20_pct)}</div>
+          <div><span>Gap risk <Info info={tinfo["context.gaps"]} /></span>{pctRaw(ctx.gaps.gap_days_pct, 0)} of days gap over 1%</div>
+          <div><span>Vs Nifty <Info info={tinfo["context.relative"]} /></span>{ctx.relative.label}</div>
+          <div><span>Similar past days <Info info={tinfo["similar_days"]} /></span>
+            {ctx.similar_days.k ? `${pctRaw(ctx.similar_days.pct_up, 0)} went up, avg ${pctRaw(ctx.similar_days.mean_fwd_ret_pct)}` : "not enough history"}</div>
+        </div>
+      )}
+      {s.options[sym]?.contracts?.length > 0 && (
+        <>
+          <h3 style={{ marginTop: 22, marginBottom: 6 }}>Option contracts tested <Info info={tinfo["option.contract"]} /></h3>
+          <div className="scroll-x">
+            <table className="table">
+              <thead><tr><th>Contract</th><th className="r">Premium</th><th className="r">Lots</th><th className="r">Odds of target</th><th className="r">Time decay</th><th className="r">IV ÷ HV</th></tr></thead>
+              <tbody>
+                {s.options[sym].contracts.map((t: any) => (
+                  <tr key={t.instrument_key}>
+                    <td>{t.contract}</td><td className="r num">{price(t.entry)}</td><td className="r num">{t.lots}</td>
+                    <td className="r num">{pct(t.hist_prob_target)}</td><td className="r num">{pctRaw(t.theta_burn_pct, 0)}</td>
+                    <td className="r num">{t.iv_hv_ratio?.toFixed(2) ?? "–"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function BudgetPanel({ budgets }: { budgets: Record<string, any> }) {
+  const list = Object.values<any>(budgets);
+  if (!list.length) return null;
+  return (
+    <section className="panel">
+      <div className="panel-title"><h2>Budget filter</h2><span className="small">Capital, max loss and lot size, checked first</span></div>
+      <table className="table">
+        <thead><tr><th>Symbol</th><th className="r">Checked</th><th className="r">Fit</th><th>Main reason others were dropped</th></tr></thead>
+        <tbody>
+          {list.map((b) => {
+            const top = Object.entries<number>(b.rejects || {})[0];
+            return (
+              <tr key={b.symbol}>
+                <td>{b.symbol}</td><td className="r num">{b.examined}</td><td className="r num">{b.fits}</td>
+                <td className="small">{top ? `${top[0]} (${top[1]})` : "–"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+const WHO: Record<string, [string, string]> = {
+  case: ["Decision Maker", "argues for the trade"],
+  doubt: ["Betrayer", "argues against it"],
+  rebuttal: ["Decision Maker", "answers the fatal points"],
+  judge: ["Judge", "decides"],
+  you: ["You", "asked during the pause"],
+  answer: ["Both agents", "answer with recalculated numbers"],
+};
+
+function TurnView({ t }: { t: Turn }) {
+  if (t.kind === "system") return <div className="turn"><div className="speaker" /><h3>{t.text}</h3></div>;
+  const [who, role] = WHO[t.kind];
+  const cls = t.kind === "rebuttal" ? "case" : t.kind === "answer" ? "you" : t.kind;
+  return (
+    <div className={`turn ${cls}`}>
+      <div className="speaker"><b>{who}</b>{role}</div>
+      <div>
+        <div className={`speech ${t.open ? "caret" : ""}`}>{t.text.trim() || (t.open ? "" : "–")}</div>
+        {t.live && Object.keys(t.live).length > 0 && (
+          <div className="saw">
+            Saw live: {Object.values<any>(t.live).map((q) => (
+              <span key={q.name} className="num">{q.name} {price(q.ltp)}</span>
+            ))}
+            <span>at {new Date(Object.values<any>(t.live)[0].ts).toLocaleTimeString("en-IN")}</span>
+          </div>
+        )}
+        {t.verify && <VerifyView v={t.verify} />}
+        {t.kind === "doubt" && t.lessons && t.lessons.length > 0 && (
+          <div className="lesson-hit">
+            <b>Your own lessons match this trade:</b>
+            <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{t.lessons.map((l) => <li key={l.key}>{l.text}</li>)}</ul>
+          </div>
+        )}
+        {t.kind === "doubt" && t.data?.objections?.map((o: any) => (
+          <div key={o.id} className={`objection ${o.severity}`}>
+            <span className="sev">{o.id}, {o.severity}</span> ({o.category.replace("_", " ")}): {o.claim}
+            {o.evidence?.length > 0 && <div className="ev">{o.evidence.map((e: any) => `${e.metric.replaceAll("_", " ")} ${e.value}`).join(", ")}</div>}
+            {o.bad_evidence?.length > 0 && <div className="ev">Dropped {o.bad_evidence.length} number(s) that did not match the report.</div>}
+          </div>
+        ))}
+        {t.kind === "doubt" && t.data?.pre_mortem && <p className="note"><b>Pre-mortem:</b> {t.data.pre_mortem}</p>}
+        {t.kind === "rebuttal" && t.data?.items?.map((i: any) => (
+          <p className="note" key={i.objection_id}><b>{i.objection_id}:</b> {i.concede ? "Conceded. " : ""}{i.response}</p>
+        ))}
+        {t.kind === "judge" && t.data?.rulings?.length > 0 && (
+          <p className="note">{t.data.rulings.map((r: any) => `${r.objection_id} ${r.status}`).join(", ")}
+            {t.data.code_notes?.length ? `. ${t.data.code_notes.join(" ")}` : ""}</p>
+        )}
+        {t.models && <p className="note">Answered by {t.models}</p>}
+      </div>
+    </div>
+  );
+}
+
+function VerifyView({ v }: { v: any }) {
+  if (v.status !== "PROPOSE") return <p className="note">Verifier: {v.notes?.join(" ") || "no trade proposed."}</p>;
+  return (
+    <>
+      <div className="facts">
+        <div><span>Instrument</span>{v.contract}</div>
+        <div><span>Strategy</span>{strategyLabel(v.strategy)}</div>
+        <div><span>Setup</span>{setupLabel(v.setup_id)}</div>
+        <div><span>Entry, stop, target</span><span className="num" style={{ display: "inline", color: "inherit", fontSize: 13.5 }}>{price(v.entry)}, {price(v.stop)}, {price(v.target)}</span></div>
+        <div><span>Size</span>{v.lots} × {v.lot_size}</div>
+        <div><span>Max loss</span>{rupees(v.max_loss)}</div>
+        <div><span>Reward : risk</span>{v.reward_risk}</div>
+        <div><span>Expected value</span>{rupees(v.expected_value)}{v.charges_estimated ? " (est. charges)" : ""}</div>
+      </div>
+      <p className="note">Checked by code: {v.good_evidence?.length || 0} cited numbers verified{v.bad_evidence?.length ? `, ${v.bad_evidence.length} dropped` : ""}. {v.notes?.join(" ")}</p>
+    </>
+  );
+}
+
+function Seal({ r, quotes }: { r: any; quotes: Record<string, any> }) {
+  const [dialog, setDialog] = useState<null | "paper" | "real">(null);
+  const word = r.decision === "NO_SETUP" ? "No trade" : r.decision;
+  const live = r.instrument_key ? quotes[r.instrument_key]?.ltp : null;
+  return (
+    <div className={`seal ${r.decision.toLowerCase()}`} aria-live="polite">
+      <div className="word">{word}</div>
+      <div>
+        <div className="what">{r.symbol}{r.contract ? `: ${strategyLabel(r.strategy)} ${r.contract}` : ""}</div>
+        <div className="small">{r.summary}</div>
+        {r.contract && (
+          <div className="figs">
+            <div><span>Entry</span><b className="num">{price(r.entry)}</b></div>
+            <div><span>Live now</span><b className="num">{live ? price(live) : "…"}</b></div>
+            <div><span>Stop</span><b className="num">{price(r.stop)}</b></div>
+            <div><span>Target</span><b className="num">{price(r.target)}</b></div>
+            <div><span>Size</span><b className="num">{r.lots} × {r.lot_size}</b></div>
+            <div><span>Max loss</span><b className="num">{rupees(r.max_loss)}</b></div>
+            <div><span>Confidence</span><b className="num">{pct(r.confidence)}</b></div>
+            <div><span>Time stop</span><b className="num">{r.time_stop_days} days</b></div>
+          </div>
+        )}
+        {r.wait_trigger && <p className="note"><b>Wait for:</b> {r.wait_trigger}</p>}
+        {r.top_risk && <p className="note"><b>Biggest risk:</b> {r.top_risk}</p>}
+        {r.contract && (
+          <div className="actions" style={{ marginTop: 12 }}>
+            <button className={`btn ${r.decision === "TAKE" ? "primary" : ""}`} onClick={() => setDialog("paper")}>Record paper trade</button>
+            <button className="btn" onClick={() => setDialog("real")}>Record real trade</button>
+          </div>
+        )}
+      </div>
+      {dialog && <TradeDialog mode={dialog} r={r} live={live} onClose={() => setDialog(null)} />}
+    </div>
+  );
+}
+
+function AskBar({ id, s }: { id: string; s: S }) {
+  const [q, setQ] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const paused = s.status === "paused";
+  useEffect(() => { if (paused) input.current?.focus(); }, [paused]);
+  const call = async (body: any) => {
+    setBusy(true);
+    setErr("");
+    try { await post(`/runs/${id}/resume`, body); setQ(""); } catch (e: any) { setErr(e.message); }
+    setBusy(false);
+  };
+  async function ask(e: React.FormEvent) {
+    e.preventDefault();
+    if (!q.trim()) return setErr("Type a question first.");
+    await call({ action: "ask", question: q.trim() });
+  }
+  if (!paused) {
+    return (
+      <div className="askbar">
+        <div className="status">
+          {s.status === "pausing" ? "The debate will pause at the next turn." : "Want to question the agents? Pause the debate first."}
+        </div>
+        <button className="btn" disabled={s.status === "pausing"} onClick={() => post(`/runs/${id}/pause`).catch((e) => setErr(e.message))}>Pause and ask</button>
+        {err && <p className="error-text">{err}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="askbar paused">
+      <div className="status"><span className="dot" /> Paused {s.paused?.where} on {s.paused?.symbol}. Ask anything, or continue.</div>
+      <form onSubmit={ask}>
+        <input ref={input} className="input" value={q} onChange={(e) => { setQ(e.target.value); setErr(""); }}
+               placeholder="What if I hold for 5 days?" aria-label="Your question" maxLength={500} />
+        <button className="btn primary" disabled={busy}>Ask</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => call({ action: "continue" })}>Continue</button>
+      </form>
+      {err && <p className="error-text">{err}</p>}
+      <div className="suggest">
+        {["What if I hold for 5 days?", "What if I risk 1%?", "What if the target is 3R?", "Why not the stock instead?"].map((x) => (
+          <button key={x} type="button" onClick={() => setQ(x)}>{x}</button>
+        ))}
+      </div>
+    </div>
+  );
+}

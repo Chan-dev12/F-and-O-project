@@ -1,0 +1,121 @@
+"""Application settings, read from environment variables (or a local .env file)."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # --- Security / web ---------------------------------------------------
+    # Shared secret the frontend sends in the X-App-Key header. Leave empty only for local dev.
+    app_api_key: str = ""
+    # Comma-separated list of allowed browser origins (your Vercel URL, localhost for dev).
+    frontend_origins: str = "http://localhost:3000"
+    # Optional regex for extra origins, e.g. Vercel preview deployments.
+    frontend_origin_regex: str = ""
+
+    # --- Database ---------------------------------------------------------
+    # Neon / Render Postgres URL in production. SQLite is for local development only.
+    database_url: str = "sqlite:///./fno_agent.db"
+
+    # --- Market data ------------------------------------------------------
+    data_mode: str = "demo"  # "upstox" (real data) or "demo" (synthetic data for testing)
+    upstox_analytics_token: str = ""
+    upstox_base_url: str = "https://api.upstox.com"
+    upstox_instruments_url: str = (
+        "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+    )
+    upstox_product: str = "D"  # D = carry-forward (NRML) for F&O
+    upstox_requests_per_second: float = 8.0
+
+    # --- LLM (Google Gemini, free tier) ---------------------------------------
+    llm_mode: str = "offline"  # "gemini" (real model) or "offline" (rule-based placeholder)
+    # Up to four keys, tried in order. Either a comma list in GEMINI_API_KEYS or
+    # GEMINI_API_KEY_1 .. GEMINI_API_KEY_4. Keys from the SAME Google project share one quota.
+    gemini_api_keys: str = ""
+    gemini_api_key_1: str = ""
+    gemini_api_key_2: str = ""
+    gemini_api_key_3: str = ""
+    gemini_api_key_4: str = ""
+    # Models tried in order for every key: main model first, lighter fallback second.
+    gemini_models: str = "gemini-3.8-flash,gemini-3.5-flash-lite"
+    gemini_judge_models: str = ""  # optional override for the Judge
+    gemini_key_cooldown_seconds: int = 65  # rest a key this long after a quota (429) error
+    llm_timeout_seconds: int = 90
+    offline_stream_delay: float = 0.01  # seconds between streamed chunks in offline mode
+
+    # --- Universe & research ---------------------------------------------
+    universe: str = (
+        "NIFTY,BANKNIFTY,RELIANCE,HDFCBANK,ICICIBANK,INFY,TCS,SBIN,AXISBANK,LT,BHARTIARTL,ITC"
+    )
+    index_symbol: str = "NIFTY"
+    history_years: int = 6
+    top_n: int = 3
+    expiries_per_underlying: int = 2
+    risk_free_rate: float = 0.065
+
+    # --- Budget filter defaults -------------------------------------------
+    option_stop_pct: float = 30.0  # default stop: premium falls 30% from entry
+    target_r: float = 2.0  # default target = 2x the risk
+    min_oi_lots: float = 100.0
+    min_volume_lots: float = 20.0
+    max_spread_pct: float = 5.0
+    delta_min: float = 0.25
+    delta_max: float = 0.65
+    min_dte: int = 3
+    max_dte: int = 45
+    futures_margin_pct: float = 15.0  # estimate when the margin API is unavailable
+    futures_stop_atr: float = 1.5
+
+    # --- Charges (fallback estimate when the Upstox charges API is unavailable) ---
+    charges_fixed_per_order: float = 23.6
+    charges_pct_turnover: float = 0.12
+
+    # --- Risk gate ----------------------------------------------------------
+    daily_loss_limit_pct: float = 3.0
+    max_consecutive_losses_per_day: int = 2
+    max_open_positions: int = 3
+    min_reward_risk: float = 1.8
+
+    # --- Learning -------------------------------------------------------------
+    lesson_min_n: int = 4
+    lesson_loss_rate: float = 0.7
+    lesson_fatal_n: int = 6
+    lesson_fatal_loss_rate: float = 0.8
+
+    @property
+    def universe_list(self) -> list[str]:
+        return [s.strip().upper() for s in self.universe.split(",") if s.strip()]
+
+    @property
+    def gemini_keys(self) -> list[str]:
+        keys = [k.strip() for k in self.gemini_api_keys.split(",") if k.strip()]
+        keys += [k.strip() for k in (self.gemini_api_key_1, self.gemini_api_key_2,
+                                     self.gemini_api_key_3, self.gemini_api_key_4) if k.strip()]
+        return list(dict.fromkeys(keys))[:4]
+
+    @property
+    def gemini_model_list(self) -> list[str]:
+        return [m.strip() for m in self.gemini_models.split(",") if m.strip()]
+
+    @property
+    def gemini_judge_model_list(self) -> list[str]:
+        own = [m.strip() for m in self.gemini_judge_models.split(",") if m.strip()]
+        return own or self.gemini_model_list
+
+    @property
+    def origins_list(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.frontend_origins.split(",") if o.strip()]
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.database_url.startswith(("postgres://", "postgresql://", "postgresql+"))
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

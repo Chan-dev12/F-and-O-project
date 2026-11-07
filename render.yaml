@@ -1,0 +1,36 @@
+# Render Blueprint: New > Blueprint > pick this repo. Creates the free backend web service.
+# The database lives on Neon (free, never expires); paste its URL into DATABASE_URL.
+services:
+  - type: web
+    name: bench-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.5"
+      - key: APP_API_KEY
+        generateValue: true
+      - key: FRONTEND_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DATA_MODE
+        value: upstox
+      - key: UPSTOX_ANALYTICS_TOKEN
+        sync: false
+      - key: LLM_MODE
+        value: gemini
+      - key: GEMINI_API_KEY_1
+        sync: false
+      - key: GEMINI_API_KEY_2
+        sync: false
+      - key: GEMINI_API_KEY_3
+        sync: false
+      - key: GEMINI_API_KEY_4
+        sync: false
+      - key: GEMINI_MODELS
+        value: gemini-3.8-flash,gemini-3.5-flash-lite
