@@ -28,6 +28,10 @@ def test_parse_query_variants():
     assert parse_query("banknifty call")["strike"] is None
     p = parse_query("NIFTY29DEC2627250CE.")  # Angel One trading symbol, pasted with a full stop
     assert (p["symbol"], p["strike"], p["kind"], p["expiry"]) == ("NIFTY", 27250.0, "CE", "2026-12-29")
+    p = parse_query("NIFTY29DEC 27250 CE.")
+    assert (p["symbol"], p["strike"], p["kind"], p["day"], p["month"]) == ("NIFTY", 27250.0, "CE", 29, 12)
+    p = parse_query("NIFTY29DEC27250CE")  # no year: either 27250 (no year) or year 27 + strike 250; both kept
+    assert p["alt"]["strike"] == 27250.0
     p = parse_query("banknifty30dec2652000pe")
     assert (p["symbol"], p["strike"], p["kind"]) == ("BANKNIFTY", 52000.0, "PE")
 
@@ -95,3 +99,13 @@ def test_chart_for_index_and_option(client):
     o = client.get(f"/chart?key={okey}&range=1M&option=true", headers=h).json()
     assert o["candles"] and o["candles"] == sorted(o["candles"], key=lambda c: c["t"])
     assert client.get(f"/chart?key={ukey}&range=9X", headers=h).status_code == 400
+
+
+def test_joined_symbol_without_year_resolves_to_real_strike(client):
+    h = _auth(client)
+    sug = client.get("/analyze/suggest?q=NIFTY", headers=h).json()
+    strike = sug["items"][0]["label"].split()[1]  # a listed strike near the money
+    for text in (f"NIFTY29DEC{strike}CE", f"NIFTY29DEC {strike} CE."):
+        r = client.post("/analyze/call", headers=h, json={"q": text, "explain": False})
+        assert r.status_code == 200, r.text
+        assert r.json()["contract"]["strike"] == float(strike)
