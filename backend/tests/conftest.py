@@ -7,3 +7,6 @@ os.environ["LLM_MODE"] = "offline"
 os.environ["OFFLINE_STREAM_DELAY"] = "0"
 os.environ["APP_API_KEY"] = "test-key"
 os.environ["NEWS_ENABLED"] = "false"  # no web calls from tests
+os.environ["ADMIN_USERNAME"] = "admin"
+os.environ["ADMIN_PASSWORD"] = "admin-pass-123"
+os.environ["SECRET_KEY"] = "test-secret"

@@ -44,6 +44,7 @@ log = logging.getLogger(__name__)
 
 class DebateState(TypedDict, total=False):
     run_id: str
+    user_id: str | None
     inputs: dict
     candidates: list[dict]
     queue: list[int]
@@ -67,22 +68,28 @@ class DebateState(TypedDict, total=False):
 
 
 class Services:
-    def __init__(self, settings: Settings, md: MarketData, live: LivePrices, brains: Brains, broker=None):
-        self.s, self.md, self.live, self.brains, self.broker = settings, md, live, brains, broker
+    """Shared pieces of the graph. Market data, live prices and the broker are per user (contexts.py)."""
+
+    def __init__(self, settings: Settings, contexts, brains: Brains):
+        self.s, self.contexts, self.brains = settings, contexts, brains
+        self.gift = None  # GIFT Nifty pre-open cue, set by state.py
         self.cache: dict[str, dict] = {}  # run_id -> {"candles": {...}, "chains": {...}}
 
-    def broker_state(self) -> dict | None:
+    def ctx(self, state: dict):
+        return self.contexts.get(state.get("user_id"))
+
+    def broker_state(self, C) -> dict | None:
         """Live account numbers for the risk gate (None in paper mode or if the broker is unreachable)."""
-        if not (self.broker and getattr(self.broker, "live", False)):
+        if not (C.broker and getattr(C.broker, "live", False)):
             return None
         try:
-            return {"live": True, "funds": self.broker.funds().to_dict()}
+            return {"live": True, "funds": C.broker.funds().to_dict()}
         except Exception as exc:
             log.warning("broker funds unavailable: %s", exc)
             return {"live": True, "funds": None, "error": str(exc)}
 
-    def buildup(self) -> dict[str, str]:
-        fn = getattr(self.md, "oi_buildup", None)
+    def buildup(self, C) -> dict[str, str]:
+        fn = getattr(C.md, "oi_buildup", None)
         if not fn:
             return {}
         try:
@@ -92,18 +99,18 @@ class Services:
             return {}
 
     # candles/chains are kept outside the checkpointed state; rebuilt on demand after a restart
-    def candles(self, run_id: str, symbol: str, key: str) -> pd.DataFrame:
+    def candles(self, C, run_id: str, symbol: str, key: str) -> pd.DataFrame:
         c = self.cache.setdefault(run_id, {"candles": {}, "chains": {}})
         if symbol not in c["candles"]:
-            c["candles"][symbol] = self.md.daily_candles(key, self.s.history_years, symbol=symbol)
+            c["candles"][symbol] = C.md.daily_candles(key, self.s.history_years, symbol=symbol)
         return c["candles"][symbol]
 
-    def chains(self, run_id: str, symbol: str, key: str, expiries: list[str]) -> dict:
+    def chains(self, C, run_id: str, symbol: str, key: str, expiries: list[str]) -> dict:
         c = self.cache.setdefault(run_id, {"candles": {}, "chains": {}})
         got = c["chains"].setdefault(symbol, {})
         for e in expiries:
             if e and e not in got:
-                got[e] = self.md.option_chain(symbol, key, date.fromisoformat(e))
+                got[e] = C.md.option_chain(symbol, key, date.fromisoformat(e))
         return got
 
 
@@ -125,9 +132,9 @@ def build_graph(svc: Services, checkpointer):
     s = svc.s
 
     # ------------------------------------------------------------ helpers
-    def live_for(cand: dict, emit, agent: str) -> tuple[str, dict]:
+    def live_for(C, cand: dict, emit, agent: str) -> tuple[str, dict]:
         keys = [cand["underlying_key"]] + [f["instrument_key"] for f in cand["fits"]]
-        snap = svc.live.snapshot(keys)
+        snap = C.live.snapshot(keys)
         names = {cand["underlying_key"]: f"{cand['symbol']} spot", **{f["instrument_key"]: f["trading_symbol"] for f in cand["fits"]}}
         live = {k: {**v, "name": names.get(k, k)} for k, v in snap.items()}
         emit({"type": "live", "agent": agent, "prices": live})
@@ -140,6 +147,7 @@ def build_graph(svc: Services, checkpointer):
         return msg
 
     def apply_budget(state: DebateState) -> dict:
+        C = svc.ctx(state)
         """Applies budget edits made while the debate runs and re-sizes the current proposal."""
         change = _pending_budget(state["run_id"])
         if not change:
@@ -160,8 +168,8 @@ def build_graph(svc: Services, checkpointer):
                 th["target_price"] = round(v["entry"] + (v.get("sign") or 1) * new["target_r"] * abs(v["entry"] - v["stop"]), 2)
             try:
                 thesis = Thesis(**{k: th[k] for k in Thesis.model_fields if k in th})
-                _, live = live_for(cand, emit, "budget")
-                v2 = verify(thesis, cand, flatten(cand), new, s, svc.md, live)
+                _, live = live_for(C, cand, emit, "budget")
+                v2 = verify(thesis, cand, flatten(cand), new, s, C.md, live)
                 v2["underlying"] = cand["symbol"]
                 out["verified"] = v2
                 emit({"type": "verify", "data": {k: v2[k] for k in v2 if k != "thesis"}})
@@ -176,6 +184,7 @@ def build_graph(svc: Services, checkpointer):
 
     # ------------------------------------------------------------ nodes
     def prepare(state: DebateState) -> dict:
+        C = svc.ctx(state)
         emit = _emit()
         inp = state["inputs"]
         run_id = state["run_id"]
@@ -186,13 +195,13 @@ def build_graph(svc: Services, checkpointer):
                           target_r=inp.get("target_r"))
         symbols = inp["universe"]
         emit({"type": "stage", "stage": "data", "status": "start", "detail": f"Loading {len(symbols)} symbols"})
-        contracts = svc.md.contracts(symbols)
+        contracts = C.md.contracts(symbols)
         today = today_ist()
         index_df = None
-        idx = contracts.get(s.index_symbol) or svc.md.contracts([s.index_symbol]).get(s.index_symbol) or []
+        idx = contracts.get(s.index_symbol) or C.md.contracts([s.index_symbol]).get(s.index_symbol) or []
         if idx:
             try:
-                index_df = svc.candles(run_id, s.index_symbol, idx[0].underlying_key)
+                index_df = svc.candles(C, run_id, s.index_symbol, idx[0].underlying_key)
             except Exception as exc:
                 emit({"type": "progress", "msg": f"Index candles unavailable: {exc}"})
         emit({"type": "stage", "stage": "data", "status": "done"})
@@ -207,10 +216,10 @@ def build_graph(svc: Services, checkpointer):
                 continue
             key = next((c.underlying_key for c in cons if c.instrument_type != "EQ"), cons[0].underlying_key)
             try:
-                candles = svc.candles(run_id, sym, key)
+                candles = svc.candles(C, run_id, sym, key)
                 if len(candles) < 260:
                     raise ValueError(f"only {len(candles)} daily candles")
-                br = run_budget_filter(svc.md, sym, cons, fi, s, today, candles)
+                br = run_budget_filter(C.md, sym, cons, fi, s, today, candles)
             except Exception as exc:
                 emit({"type": "budget", "symbol": sym, "summary": {"symbol": sym, "examined": 0, "fits": 0,
                                                                    "rejects": {f"data error: {exc}"[:80]: 1}}})
@@ -223,7 +232,13 @@ def build_graph(svc: Services, checkpointer):
                 prepared.append((sym, key, candles, br))
         emit({"type": "stage", "stage": "filter", "status": "done", "detail": funnel})
         emit({"type": "stage", "stage": "tests", "status": "start", "detail": f"{len(prepared)} symbols have trades that fit"})
-        buildup = svc.buildup() if prepared else {}
+        buildup = svc.buildup(C) if prepared else {}
+        gift = None
+        if svc.gift:
+            try:
+                gift = svc.gift.cue_for_agents()
+            except Exception as exc:
+                log.info("GIFT Nifty unavailable: %s", exc)
         for sym, key, candles, br in prepared:
             atm_iv = None
             for chain in br.chains.values():
@@ -240,7 +255,7 @@ def build_graph(svc: Services, checkpointer):
             fits = [f for f in br.fits if f["instrument_key"] in used]
             cand = {"symbol": sym, "underlying_key": key, "spot": br.spot, "report": rep, "options": opts,
                     "fits": fits, "score": score, "events": _events_for(sym, inp["hold_days"]),
-                    "news": _news_for(sym, s.news_lookback_hours),
+                    "news": _news_for(sym, s.news_lookback_hours), "gift": gift,
                     "snapshot_prices": {f["instrument_key"]: f["entry_price"] for f in fits} | {key: br.spot},
                     "snapshot_ts": now_ist().isoformat(timespec="seconds")}
             if score > -99:
@@ -254,7 +269,7 @@ def build_graph(svc: Services, checkpointer):
                                                "best_long": (c["report"]["best_long"] or {}).get("test_id"),
                                                "best_short": (c["report"]["best_short"] or {}).get("test_id")} for c in top]})
         for c in top:
-            svc.live.subscribe([c["underlying_key"]] + [f["instrument_key"] for f in c["fits"]])
+            C.live.subscribe([c["underlying_key"]] + [f["instrument_key"] for f in c["fits"]])
         return {"candidates": top, "queue": list(range(len(top))), "funnel": funnel, "results": [], "qa_log": []}
 
     def next_candidate(state: DebateState) -> dict:
@@ -293,15 +308,16 @@ def build_graph(svc: Services, checkpointer):
         return {"pause_action": "continue", "pausing": False, "review_pending": False}
 
     def answer(state: DebateState) -> dict:
+        C = svc.ctx(state)
         emit = _emit()
         run_id, cand = state["run_id"], state["candidates"][state["current"]]
         q = state["pending_question"]
         verified = state.get("verified")
         emit({"type": "qa_question", "question": q})
-        candles = svc.candles(run_id, cand["symbol"], cand["underlying_key"])
-        chains = svc.chains(run_id, cand["symbol"], cand["underlying_key"], [f.get("expiry") for f in cand["fits"] if f.get("kind") in ("CE", "PE")])
+        candles = svc.candles(C, run_id, cand["symbol"], cand["underlying_key"])
+        chains = svc.chains(C, run_id, cand["symbol"], cand["underlying_key"], [f.get("expiry") for f in cand["fits"] if f.get("kind") in ("CE", "PE")])
         wi_text, wi_data = whatif.compute(whatif.parse(q), cand, verified, state["inputs"], candles, chains, s, today_ist())
-        live_text, _ = live_for(cand, emit, "qa")
+        live_text, _ = live_for(C, cand, emit, "qa")
         context = "\n\n".join(x for x in [wi_text, live_text, P.render_thesis(verified) if verified and verified.get("thesis") else "",
                                           P.render_objections(state.get("objections") or []), P.render_candidate(cand, state["inputs"])] if x)
         try:
@@ -313,33 +329,35 @@ def build_graph(svc: Services, checkpointer):
         return {"qa_log": (state.get("qa_log") or []) + [item], "pending_question": None}
 
     def decision_maker(state: DebateState) -> dict:
+        C = svc.ctx(state)
         emit = _emit()
         cand, inputs = state["candidates"][state["current"]], state["inputs"]
         emit({"type": "agent_start", "agent": "decision_maker", "symbol": cand["symbol"]})
-        live_text, live = live_for(cand, emit, "decision_maker")
+        live_text, live = live_for(C, cand, emit, "decision_maker")
         try:
             prose, thesis = svc.brains.decision_maker(cand, inputs, live_text, emit)
         except LLMUnavailable as exc:
             fail_soft("decision_maker", exc, emit)
             thesis = Thesis(decision="NO_SETUP", no_setup_reason=f"LLM unavailable: {exc}")
-        v = verify(thesis, cand, flatten(cand), inputs, s, svc.md, live)
+        v = verify(thesis, cand, flatten(cand), inputs, s, C.md, live)
         v["underlying"] = cand["symbol"]
         emit({"type": "agent_done", "agent": "decision_maker", "data": thesis.model_dump()})
         emit({"type": "verify", "data": {k: v[k] for k in v if k != "thesis"}})
         return {"verified": v, "resume_to": "betrayer"}
 
     def betrayer(state: DebateState) -> dict:
+        C = svc.ctx(state)
         emit = _emit()
         cand, inputs, v = state["candidates"][state["current"]], state["inputs"], state["verified"]
         emit({"type": "agent_start", "agent": "betrayer", "symbol": cand["symbol"]})
         evs = cand.get("events") or []
         tags = trade_tags(v, cand, evs)
         with session_scope() as db:
-            matched = lessons_mod.matching(db, tags)
+            matched = lessons_mod.matching(db, tags, state.get("user_id"))
             if matched:
                 lessons_mod.mark_triggered(db, [m["id"] for m in matched])
         emit({"type": "lessons", "items": matched, "tags": tags})
-        live_text, live = live_for(cand, emit, "betrayer")
+        live_text, live = live_for(C, cand, emit, "betrayer")
         try:
             _, out = svc.brains.betrayer(cand, inputs, v, matched, live_text, emit)
             objections = [o.model_dump() for o in out.objections]
@@ -366,10 +384,11 @@ def build_graph(svc: Services, checkpointer):
         return {"objections": objections, "pre_mortem": pre_mortem, "lessons": matched, "tags": tags}
 
     def rebuttal(state: DebateState) -> dict:
+        C = svc.ctx(state)
         emit = _emit()
         cand = state["candidates"][state["current"]]
         emit({"type": "agent_start", "agent": "rebuttal", "symbol": cand["symbol"]})
-        live_text, _ = live_for(cand, emit, "rebuttal")
+        live_text, _ = live_for(C, cand, emit, "rebuttal")
         try:
             _, out = svc.brains.rebuttal(cand, state["inputs"], state["verified"], state["objections"], live_text, emit)
             items = [i.model_dump() for i in out.items]
@@ -383,10 +402,11 @@ def build_graph(svc: Services, checkpointer):
         return {"resume_to": "risk_gate", "review_pending": bool(state["inputs"].get("review_before_verdict", True))}
 
     def risk_gate(state: DebateState) -> dict:
+        C = svc.ctx(state)
         emit = _emit()
         with session_scope() as db:
-            js = journal_state(db)
-        g = gate_check(state["verified"], state["inputs"], js, s, svc.broker_state())
+            js = journal_state(db, state.get("user_id"))
+        g = gate_check(state["verified"], state["inputs"], js, s, svc.broker_state(C))
         emit({"type": "gate", "data": g})
         if not g["passed"]:
             failed = [r for r in g["rules"] if not r["ok"]]
@@ -396,10 +416,11 @@ def build_graph(svc: Services, checkpointer):
         return {"gate": g}
 
     def judge(state: DebateState) -> dict:
+        C = svc.ctx(state)
         emit = _emit()
         cand, v = state["candidates"][state["current"]], state["verified"]
         emit({"type": "agent_start", "agent": "judge", "symbol": cand["symbol"]})
-        live_text, live = live_for(cand, emit, "judge")
+        live_text, live = live_for(C, cand, emit, "judge")
         try:
             _, verdict = svc.brains.judge(cand, state["inputs"], v, state["objections"], state.get("rebuttal") or [],
                                           state.get("qa_log") or [], live_text, emit)
@@ -436,7 +457,7 @@ def build_graph(svc: Services, checkpointer):
         tags = state.get("tags") or (trade_tags(v, cand, cand.get("events") or []) if v.get("status") == "PROPOSE" else [])
         with session_scope() as db:
             row = Decision(
-                run_id=state["run_id"], underlying=cand["symbol"], instrument_key=v.get("instrument_key"),
+                user_id=state.get("user_id"), run_id=state["run_id"], underlying=cand["symbol"], instrument_key=v.get("instrument_key"),
                 contract=v.get("contract"), strategy=v.get("strategy"), direction=v.get("direction"),
                 setup_id=v.get("setup_id"), decision=decision, decided_by=by, entry=v.get("entry"), stop=v.get("stop"),
                 target=v.get("target"), time_stop_days=v.get("time_stop_days"), lots=v.get("lots"),

@@ -20,7 +20,7 @@ SETUPS = ["setup.breakout_20d.long", "setup.ema_cross.long", "setup.rsi_reversal
 SYMBOLS = ["RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "NIFTY", "TCS", "AXISBANK"]
 
 
-def seed(db: Session, _md=None) -> dict:
+def seed(db: Session, _md=None, user_id: str | None = None) -> dict:
     rng = random.Random(42)
     now = datetime.now(timezone.utc)
     made_d = made_t = 0
@@ -52,7 +52,7 @@ def seed(db: Session, _md=None) -> dict:
         stop = round(entry * (0.7 if strategy != "BUY_STOCK" else 0.97), 2)
         target = round(entry + 2 * (entry - stop), 2)
         d = Decision(
-            created_at=created, underlying=sym, instrument_key=f"DEMO|SEED{i}", contract=f"{sym} demo contract {i}",
+            user_id=user_id, created_at=created, underlying=sym, instrument_key=f"DEMO|SEED{i}", contract=f"{sym} demo contract {i}",
             strategy=strategy, direction="long" if strategy != "BUY_PE" else "short", setup_id=setup, decision=decision,
             entry=entry, stop=stop, target=target, time_stop_days=3, lots=1, lot_size=250 if strategy != "BUY_STOCK" else 20,
             max_loss=round((entry - stop) * 250, 0), reward_risk=2.0, confidence=conf, tags=sorted(set(tags)),
@@ -66,7 +66,7 @@ def seed(db: Session, _md=None) -> dict:
         made_d += 1
         if decision == "TAKE" or (results_tomorrow and rng.random() < 0.6):
             qty = d.lot_size
-            t = Trade(decision_id=d.id, created_at=created + timedelta(minutes=10), underlying=sym, instrument_key=d.instrument_key,
+            t = Trade(user_id=user_id, decision_id=d.id, created_at=created + timedelta(minutes=10), underlying=sym, instrument_key=d.instrument_key,
                       contract=d.contract, strategy=strategy, setup_id=setup, mode=rng.choice(["paper", "paper", "real"]),
                       entry_price=entry, entry_time=created, lots=1, lot_size=qty, stop=stop, target=target,
                       exit_price=round(entry + r * (entry - stop), 2), exit_time=created + timedelta(days=rng.uniform(0.5, 3)),
@@ -77,5 +77,5 @@ def seed(db: Session, _md=None) -> dict:
             db.add(t)
             made_t += 1
     db.commit()
-    active = lessons_mod.mine(db, get_settings())
+    active = lessons_mod.mine(db, get_settings(), user_id)
     return {"decisions": made_d, "trades": made_t, "lessons": [l.text for l in active]}

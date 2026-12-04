@@ -28,7 +28,8 @@ Rules:
    Spread exits are fixed by the code (you do not need to set stop or target for spreads).
 9. Check OPEN INTEREST: a long trade straight into a big call wall, or a short trade into a big put wall,
    needs a reason. Name the wall and how much room the trade has.
-10. Read the NEWS HEADLINES. A high-impact headline against your direction must be addressed in plain words;
+10. If a PRE-OPEN CUE (GIFT Nifty) is given, say how a gap at the open of that size affects the entry and stop.
+11. Read the NEWS HEADLINES. A high-impact headline against your direction must be addressed in plain words;
     never trade a stock on the strength of a headline alone.
 """
 
@@ -176,6 +177,11 @@ def render_candidate(c: dict, inputs: dict) -> str:
         out.append("EVENTS INSIDE THE HOLDING PERIOD:")
         for e in c["events"]:
             out.append(f"- {e['date']} {e['kind']} ({e['symbol']}) {e.get('note') or ''}")
+    g = c.get("gift")
+    if g:
+        out.append("")
+        out.append(f"PRE-OPEN CUE: GIFT Nifty {g['level']:,.2f} ({g['source']}, as of {g['as_of'][5:16]} IST) vs {g['nifty_ref_label']} "
+                   f"{g['nifty_ref']:,.2f}: implied Nifty gap {g['implied_gap_pct']:+.2f}% (approximate; includes the futures premium).")
     if c.get("news"):
         out.append("")
         out.append("NEWS HEADLINES (from the web, roughly the last day; headlines only, possibly incomplete or late; not citable as evidence):")

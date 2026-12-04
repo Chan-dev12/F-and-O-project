@@ -25,6 +25,10 @@ from ..market.base import now_ist
 from ..market.broker import strategy_sign
 from ..models import Decision, Lesson, Run, Trade
 from ..state import services
+from fastapi import Depends
+
+from ..auth import current_user
+from ..models import User
 from .routes import auth
 
 router = APIRouter()
@@ -61,22 +65,23 @@ def _fmt(x, nd=2):
     return f"{x:,.{nd}f}" if isinstance(x, (int, float)) else str(x)
 
 
-def build_context(question: str, page: str | None, run_id: str | None) -> str:
+def build_context(question: str, page: str | None, run_id: str | None, user_id: str | None = None) -> str:
     s, svc = get_settings(), services()
+    C = svc.ctx(user_id)
     lines = [f"APP DATA (as of {now_ist():%d %b %Y %H:%M} IST; market {'OPEN' if market_session()['open'] else 'CLOSED'}; "
-             f"data source {s.data_mode}; broker {svc.broker.name}{' (live account)' if svc.broker.live else ' (paper)'}; "
+             f"data source {C.data_mode}; broker {C.broker.name}{' (live account)' if C.broker.live else ' (paper)'}; "
              f"user is on page {page or '-'})"]
     try:
-        f = svc.broker.funds()
+        f = C.broker.funds()
         lines.append(f"Funds: available Rs {_fmt(f.available_cash, 0)}, used margin Rs {_fmt(f.used_margin, 0)}, "
                      f"today's broker P&L Rs {_fmt(f.m2m_realized + f.m2m_unrealized, 0)}")
     except Exception as exc:
         lines.append(f"Funds: unavailable ({exc})")
     with session_scope() as db:
-        js = journal_state(db)
-        trades = db.scalars(select(Trade).where(Trade.status == "open")).all()
+        js = journal_state(db, user_id)
+        trades = db.scalars(select(Trade).where(Trade.status == "open", Trade.user_id == user_id)).all()
         keys = [t.instrument_key for t in trades if t.instrument_key]
-        snap = svc.live.snapshot(keys) if keys else {}
+        snap = C.live.snapshot(keys) if keys else {}
         lines.append(f"Journal today: net P&L Rs {_fmt(js['net_pnl_today'], 0)}, losing streak {js['consecutive_losses_today']}, "
                      f"open risk (portfolio heat) Rs {_fmt(js['open_risk'], 0)}, open positions {js['open_positions']}")
         for t in trades[:10]:
@@ -84,7 +89,9 @@ def build_context(question: str, page: str | None, run_id: str | None) -> str:
             pnl = strategy_sign(t.strategy) * (px - t.entry_price) * t.lots * t.lot_size if px is not None else None
             lines.append(f"- OPEN {t.mode} {t.contract} ({t.strategy}) entry {_fmt(t.entry_price)} live {_fmt(px)} "
                          f"stop {_fmt(t.stop)} target {_fmt(t.target)} qty {t.lots * t.lot_size} P&L Rs {_fmt(pnl, 0)}")
-        run = db.get(Run, run_id) if run_id else db.scalars(select(Run).order_by(Run.created_at.desc()).limit(1)).first()
+        run = db.get(Run, run_id) if run_id else None
+        if run is None or run.user_id != user_id:
+            run = db.scalars(select(Run).where(Run.user_id == user_id).order_by(Run.created_at.desc()).limit(1)).first()
         if run:
             inp = run.inputs or {}
             lines.append(f"Debate {run.id} ({run.status}, {run.created_at:%d %b %H:%M}): capital Rs {_fmt(inp.get('capital'), 0)}, "
@@ -94,7 +101,7 @@ def build_context(question: str, page: str | None, run_id: str | None) -> str:
                 lines.append(f"- {d.underlying}: {d.decision} {d.contract or ''} {d.strategy or ''} entry {_fmt(d.entry)} stop {_fmt(d.stop)} "
                              f"target {_fmt(d.target)} lots {d.lots or '-'} max loss Rs {_fmt(d.max_loss, 0)} R:R {_fmt(d.reward_risk)} "
                              f"EV Rs {_fmt(d.expected_value, 0)} | {(v.get('summary') or '')[:220]} | top risk: {(v.get('top_risk') or '')[:140]}")
-        lessons = db.scalars(select(Lesson).where(Lesson.active.is_(True), Lesson.muted.is_(False)).limit(5)).all()
+        lessons = db.scalars(select(Lesson).where(Lesson.active.is_(True), Lesson.muted.is_(False), Lesson.user_id == user_id).limit(5)).all()
         for l in lessons:
             lines.append(f"- LESSON: {l.text} (n={l.n}, loss rate {l.loss_rate:.0%})")
     try:
@@ -108,6 +115,13 @@ def build_context(question: str, page: str | None, run_id: str | None) -> str:
                 lines.append(f"- [{n['impact']}, {n['direction']}, {', '.join(n['symbols']) or 'market'}] {n['title']} ({n['source']}, {n['published_at'][5:16]})")
     except Exception:
         pass
+    try:
+        g = svc.gift.snapshot() if svc.gift else None
+        if g and g.get("level"):
+            lines.append(f"GIFT Nifty: {g['level']:,.2f} as of {g['as_of']} IST ({'stale' if g['stale'] else 'fresh'}), "
+                         f"implied Nifty gap {g['implied_gap_pct']}% vs {g['nifty_ref_label'] or 'Nifty'}")
+    except Exception:
+        pass
     lines.append(f"Risk rules: max loss/day {s.daily_loss_limit_pct}% of capital, max {s.max_open_positions} open positions, "
                  f"min reward:risk {s.min_reward_risk}, portfolio heat cap {s.max_portfolio_heat_pct}%, option stop {s.option_stop_pct}% of premium")
     # live prices for symbols mentioned in the question
@@ -115,9 +129,9 @@ def build_context(question: str, page: str | None, run_id: str | None) -> str:
     syms = [u for u in s.universe_list if u in words][:4]
     if syms:
         try:
-            cons = svc.md.contracts(syms)
+            cons = C.md.contracts(syms)
             ukeys = {sym: next((c.underlying_key for c in cs if c.underlying_key), None) for sym, cs in cons.items()}
-            snap = svc.live.snapshot([k for k in ukeys.values() if k])
+            snap = C.live.snapshot([k for k in ukeys.values() if k])
             lines.append("LIVE PRICES: " + ", ".join(f"{sym} {_fmt((snap.get(k) or {}).get('ltp'))}" for sym, k in ukeys.items() if k))
         except Exception as exc:
             lines.append(f"LIVE PRICES: unavailable ({exc})")
@@ -130,8 +144,8 @@ def offline_reply(context: str) -> str:
             + "\n".join(keep))
 
 
-@router.post("/assistant/chat", dependencies=auth)
-async def chat(body: ChatIn, request: Request):
+@router.post("/assistant/chat")
+async def chat(body: ChatIn, request: Request, user: User = Depends(current_user)):
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue()
     question = body.messages[-1].content
@@ -142,11 +156,11 @@ async def chat(body: ChatIn, request: Request):
     def work() -> None:
         svc = services()
         try:
-            ctx = build_context(question, body.page, body.run_id)
+            ctx = build_context(question, body.page, body.run_id, user.id)
             history = "\n".join(f"{m.role.upper()}: {m.content}" for m in body.messages[-10:])
-            user = f"{ctx}\n\nCONVERSATION SO FAR:\n{history}\n\nAnswer the last USER message."
+            prompt = f"{ctx}\n\nCONVERSATION SO FAR:\n{history}\n\nAnswer the last USER message."
             if svc.brains.pool:
-                svc.brains.pool.stream(SYSTEM, user, "assistant",
+                svc.brains.pool.stream(SYSTEM, prompt, "assistant",
                                        lambda e: put(e) if e.get("type") in ("token", "token_reset", "llm_used") else None)
             else:
                 text = offline_reply(ctx)

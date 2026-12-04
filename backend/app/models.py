@@ -11,6 +11,7 @@ alerts             - stop / target / trailing-stop / WAIT-trigger alerts from th
 broker_orders      - orders sent to Angel One (or paper-recorded) after you confirmed them
 news_items         - web headlines (India and world) with their likely market impact
 budget_changes     - budget edits made while a debate is running
+users              - logins; every row above that belongs to a person carries user_id
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ class Run(Base):
     __tablename__ = "runs"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)  # owner
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     status: Mapped[str] = mapped_column(String(16), default="queued")  # queued|running|paused|completed|failed
@@ -74,6 +76,7 @@ class Decision(Base):
     __tablename__ = "decisions"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)  # owner
     run_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("runs.id", ondelete="SET NULL"), index=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     underlying: Mapped[str] = mapped_column(String(32))
@@ -111,6 +114,7 @@ class Trade(Base):
     __tablename__ = "trades"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)  # owner
     decision_id: Mapped[str | None] = mapped_column(String(32), ForeignKey("decisions.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     underlying: Mapped[str] = mapped_column(String(32))
@@ -142,6 +146,7 @@ class Lesson(Base):
     __tablename__ = "lessons"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)  # owner
     key: Mapped[str] = mapped_column(String(160), unique=True)
     condition: Mapped[list] = mapped_column(JSON, default=list)
     text: Mapped[str] = mapped_column(Text)
@@ -193,6 +198,7 @@ class Alert(Base):
     __tablename__ = "alerts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)  # owner
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     key: Mapped[str] = mapped_column(String(120), unique=True)  # de-duplicates repeat alerts
     kind: Mapped[str] = mapped_column(String(16))  # stop|target|trail|time|wait|dayloss|order|info
@@ -211,6 +217,7 @@ class BrokerOrder(Base):
     __tablename__ = "broker_orders"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)  # owner
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     decision_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     trade_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -258,3 +265,34 @@ class BudgetChange(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     inputs: Mapped[dict] = mapped_column(JSON, default=dict)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class User(Base):
+    """A person who can log in. Each user has their own debates, journal, lessons, alerts and broker keys."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    username: Mapped[str] = mapped_column(String(40), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(200))
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Angel One keys, encrypted with SECRET_KEY (never returned by the API)
+    angel_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    angel_client_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    angel_mpin: Mapped[str | None] = mapped_column(Text, nullable=True)
+    angel_totp_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    orders_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    telegram_chat_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class MarketNote(Base):
+    """Small shared market values, e.g. the last GIFT Nifty level."""
+
+    __tablename__ = "market_notes"
+
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

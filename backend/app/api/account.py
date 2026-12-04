@@ -18,26 +18,29 @@ from ..market.base import today_ist
 from ..market.broker import strategy_sign
 from ..models import Alert, BrokerOrder, Decision, Run, Trade
 from ..state import services
+from ..auth import current_user
+from ..models import User
 from .routes import auth
 
 router = APIRouter()
 
 
-def _capital_reference(db: Session, funds: dict | None, live: bool) -> float:
+def _capital_reference(db: Session, funds: dict | None, live: bool, user_id: str) -> float:
     if live and funds and (funds.get("net") or funds.get("available_cash")):
         return float(funds.get("net") or funds.get("available_cash"))
-    last = db.scalars(select(Run).order_by(Run.created_at.desc()).limit(1)).first()
+    last = db.scalars(select(Run).where(Run.user_id == user_id).order_by(Run.created_at.desc()).limit(1)).first()
     if last and (last.inputs or {}).get("capital"):
         return float(last.inputs["capital"])
     return float((funds or {}).get("net") or 100000)
 
 
-@router.get("/account", dependencies=auth)
-def account(db: Session = Depends(get_db)):
+@router.get("/account")
+def account(db: Session = Depends(get_db), user: User = Depends(current_user)):
     s, svc = get_settings(), services()
-    b = svc.broker
-    out = {"broker": b.name, "live": b.live, "orders_enabled": s.orders_enabled, "confirm_phrase": s.order_confirm_phrase,
-           "telegram": svc.telegram.configured if svc.telegram else False,
+    C = svc.ctx(user.id)
+    b = C.broker
+    out = {"broker": b.name, "live": b.live, "orders_enabled": C.orders_enabled, "confirm_phrase": s.order_confirm_phrase,
+           "telegram": bool(svc.telegram and svc.telegram.configured and C.telegram_chat_id),
            "manager_last_tick": svc.manager.last_tick if svc.manager else None, "session": market_session(),
            "errors": [], "positions": [], "holdings": []}
     funds = None
@@ -58,10 +61,10 @@ def account(db: Session = Depends(get_db)):
             out["errors"].append(f"Holdings unavailable: {exc}")
     out["funds"] = funds
 
-    trades = db.scalars(select(Trade).where(Trade.status == "open")).all()
+    trades = db.scalars(select(Trade).where(Trade.status == "open", Trade.user_id == user.id)).all()
     decisions = {d.id: d for d in db.scalars(select(Decision).where(Decision.id.in_([t.decision_id for t in trades if t.decision_id]))).all()}
     keys = [t.instrument_key for t in trades if t.instrument_key]
-    snap = svc.live.snapshot(keys) if keys else {}
+    snap = C.live.snapshot(keys) if keys else {}
     open_rows, unreal = [], 0.0
     for t in trades:
         px = (snap.get(t.instrument_key or "") or {}).get("ltp")
@@ -75,8 +78,8 @@ def account(db: Session = Depends(get_db)):
                           "time_stop_date": t.time_stop_date.isoformat() if t.time_stop_date else None})
     out["open_trades"] = open_rows
 
-    js = journal_state(db)
-    capital = _capital_reference(db, funds, b.live)
+    js = journal_state(db, user.id)
+    capital = _capital_reference(db, funds, b.live, user.id)
     heat_cap = capital * s.max_portfolio_heat_pct / 100
     out["heat"] = {"open_risk": js["open_risk"], "limit": round(heat_cap, 0), "capital": round(capital, 0),
                    "pct_of_capital": round(js["open_risk"] / capital * 100, 2) if capital else None,
@@ -89,25 +92,25 @@ def account(db: Session = Depends(get_db)):
     out["day"] = {"pnl": round(day_pnl, 0), "source": source, "limit": round(day_limit, 0), "locked": -day_pnl >= day_limit,
                   "losing_streak": js["consecutive_losses_today"]}
     try:
-        legs = legs_from_broker(positions) if (b.live and positions) else legs_from_journal(trades, decisions, svc.md)
-        out["greeks"] = compute_greeks(legs, svc.md, svc.live, s, today_ist())
+        legs = legs_from_broker(positions) if (b.live and positions) else legs_from_journal(trades, decisions, C.md)
+        out["greeks"] = compute_greeks(legs, C.md, C.live, s, today_ist())
     except Exception as exc:
         out["greeks"] = None
         out["errors"].append(f"Greeks unavailable: {exc}")
     return out
 
 
-@router.get("/account/orders", dependencies=auth)
-def orders(db: Session = Depends(get_db)):
-    svc = services()
-    rows = db.scalars(select(BrokerOrder).order_by(BrokerOrder.created_at.desc()).limit(50)).all()
+@router.get("/account/orders")
+def orders(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    C = services().ctx(user.id)
+    rows = db.scalars(select(BrokerOrder).where(BrokerOrder.user_id == user.id).order_by(BrokerOrder.created_at.desc()).limit(50)).all()
     out = {"app_orders": [{"id": o.id, "created_at": o.created_at.isoformat(), "decision_id": o.decision_id,
                            "trade_id": o.trade_id, "broker": o.broker, "paper": o.paper, "status": o.status,
                            "legs": o.legs, "order_ids": o.order_ids, "gtt_ids": o.gtt_ids, "message": o.message} for o in rows],
            "broker_book": [], "error": None}
-    if svc.broker.live:
+    if C.broker.live:
         try:
-            out["broker_book"] = svc.broker.order_book()[:50]
+            out["broker_book"] = C.broker.order_book()[:50]
         except Exception as exc:
             out["error"] = str(exc)
     return out
@@ -119,27 +122,31 @@ def _alert_dict(a: Alert) -> dict:
             "message": a.message, "trade_id": a.trade_id, "decision_id": a.decision_id, "telegram": a.telegram, "read": a.read}
 
 
-@router.get("/alerts", dependencies=auth)
-def list_alerts(limit: int = 50, db: Session = Depends(get_db)):
-    rows = db.scalars(select(Alert).order_by(Alert.created_at.desc()).limit(min(limit, 200))).all()
-    unread = len(db.scalars(select(Alert.id).where(Alert.read.is_(False))).all())
+@router.get("/alerts")
+def list_alerts(limit: int = 50, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = db.scalars(select(Alert).where(Alert.user_id == user.id).order_by(Alert.created_at.desc()).limit(min(limit, 200))).all()
+    unread = len(db.scalars(select(Alert.id).where(Alert.read.is_(False), Alert.user_id == user.id)).all())
     return {"items": [_alert_dict(a) for a in rows], "unread": unread}
 
 
-@router.post("/alerts/read", dependencies=auth)
-def read_alerts(db: Session = Depends(get_db)):
-    db.execute(update(Alert).where(Alert.read.is_(False)).values(read=True))
+@router.post("/alerts/read")
+def read_alerts(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    db.execute(update(Alert).where(Alert.read.is_(False), Alert.user_id == user.id).values(read=True))
     db.commit()
     return {"ok": True}
 
 
-@router.post("/alerts/test", dependencies=auth)
-def test_telegram():
-    ok, msg = services().telegram.send("✅ Test from your F&O Debate Desk. Alerts will arrive here.")
+@router.post("/alerts/test")
+def test_telegram(user: User = Depends(current_user)):
+    svc = services()
+    chat = svc.ctx(user.id).telegram_chat_id
+    if not chat:
+        return {"ok": False, "message": "Add your Telegram chat id in My settings first."}
+    ok, msg = svc.telegram.send("✅ Test from your F&O Debate Desk. Alerts will arrive here.", chat)
     return {"ok": ok, "message": msg}
 
 
-@router.post("/manager/tick", dependencies=auth)
-def manager_tick():
-    """Runs the trade manager once now (it also runs on its own every few seconds)."""
-    return {"alerts": services().manager.tick()}
+@router.post("/manager/tick")
+def manager_tick(user: User = Depends(current_user)):
+    """Runs the trade manager once now for you (it also runs on its own every few seconds)."""
+    return {"alerts": services().manager.tick(user.id)}

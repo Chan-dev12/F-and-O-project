@@ -45,10 +45,23 @@ engine = _make_engine()
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
+OWNED_TABLES = ("runs", "decisions", "trades", "lessons", "alerts", "broker_orders")
+
+
 def init_db() -> None:
+    from sqlalchemy import inspect, text
+
     from . import models  # noqa: F401  (registers tables)
 
     Base.metadata.create_all(engine)
+    # tiny migration: tables created before logins existed get a user_id column
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in OWNED_TABLES:
+            cols = {c["name"] for c in insp.get_columns(table)}
+            if "user_id" not in cols:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR(32)"))
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_user_id ON {table} (user_id)"))
 
 
 def get_db() -> Iterator[Session]:

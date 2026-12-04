@@ -42,12 +42,12 @@ def _rate(xs):
     return round(sum(1 for x in xs if x > 0) / len(xs), 3) if xs else None
 
 
-def build(db: Session, week_start: date | None = None) -> dict:
+def build(db: Session, week_start: date | None = None, user_id: str | None = None) -> dict:
     monday, start, end = week_bounds(week_start)
-    trades = [t for t in db.scalars(select(Trade)).all() if start <= aware(t.created_at) < end]
+    trades = [t for t in db.scalars(select(Trade).where(Trade.user_id == user_id)).all() if start <= aware(t.created_at) < end]
     closed = [t for t in trades if t.status == "closed" and t.r_multiple is not None]
     rs = [t.r_multiple for t in closed]
-    decisions_all = db.scalars(select(Decision)).all()
+    decisions_all = db.scalars(select(Decision).where(Decision.user_id == user_id)).all()
     week = [d for d in decisions_all if start <= aware(d.created_at) < end]
     scored = [d for d in week if d.outcome_status == "evaluated" and d.outcome_r is not None]
     proposals = [d for d in scored if d.decision in ("TAKE", "WAIT", "SKIP")]
@@ -95,7 +95,7 @@ def build(db: Session, week_start: date | None = None) -> dict:
                             "actual": round(sum(1 for d in xs if d.outcome_r > 0) / len(xs), 3)})
 
     overrides = [t for t in closed if t.overrode_verdict]
-    lessons_new = [l for l in db.scalars(select(Lesson).where(Lesson.active.is_(True))).all() if start <= aware(l.first_seen) < end]
+    lessons_new = [l for l in db.scalars(select(Lesson).where(Lesson.active.is_(True), Lesson.user_id == user_id)).all() if start <= aware(l.first_seen) < end]
     equity, cum = [], 0.0
     for t in sorted(closed, key=lambda t: aware(t.exit_time or t.created_at)):
         cum += t.r_multiple
