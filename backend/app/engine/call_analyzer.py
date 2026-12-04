@@ -85,6 +85,14 @@ def pick_contract(cons: list[Contract], kind: str, strike: float | None, spot: f
 
 
 # ------------------------------------------------------------------ helpers
+def session_hours_left() -> float | None:
+    """Hours until 3:15 pm (time to square off an intraday option) when the market is open, else None."""
+    if not market_open():
+        return None
+    n = now_ist()
+    left = (n.replace(hour=15, minute=15, second=0, microsecond=0) - n).total_seconds() / 3600
+    return round(max(left, 0.5), 2)
+
 def _r(x, n=2):
     return None if x is None or (isinstance(x, float) and not math.isfinite(x)) else round(float(x), n)
 
@@ -153,7 +161,9 @@ def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, h
                  events: list[dict] | None = None, capital: float | None = None) -> dict:
     symbol = symbol.upper().strip()
     kind = (kind or "CE").upper()
-    hours = float(min(max(hours or 3, 0.5), 6.0))
+    if not hours:
+        hours = session_hours_left() or 3.0
+    hours = float(min(max(hours, 0.5), 6.0))
     today = today_ist()
     cons = (md.contracts([symbol]) or {}).get(symbol) or []
     if not cons:
@@ -165,9 +175,19 @@ def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, h
     spot_guess = md.ltp([ukey]).get(ukey) or float(daily["close"].iloc[-1])
     c = pick_contract(cons, kind, strike, spot_guess, today, expiry, day, month)
     chain: ChainSnapshot = md.option_chain(symbol, ukey, c.expiry)
-    q = next((x for x in chain.quotes if x.instrument_key == c.instrument_key), None) or chain.quote(c.strike, kind)
+    q = next((x for x in chain.quotes if x.instrument_key == c.instrument_key), None)
+    if q is None:  # far from the money: the default chain only covers strikes near ATM, so widen it
+        strikes = sorted({x.strike for x in cons if x.expiry == c.expiry and x.instrument_type == kind})
+        atm_i = min(range(len(strikes)), key=lambda i: abs(strikes[i] - spot_guess))
+        need = abs(strikes.index(c.strike) - atm_i) + 3
+        try:
+            chain = md.option_chain(symbol, ukey, c.expiry, strikes_each_side=min(need, 80))
+        except TypeError:
+            pass
+        q = next((x for x in chain.quotes if x.instrument_key == c.instrument_key), None)
     if q is None:
-        raise AnalyzeError(f"No live quote for {c.trading_symbol}.")
+        raise AnalyzeError(f"Angel One returned no price for {c.trading_symbol} (strike {c.strike:g}). "
+                           "It may not have traded yet; try a strike closer to the current price.")
     spot = chain.spot or spot_guess
     is_open = market_open()
     direction = 1 if kind == "CE" else -1
@@ -185,7 +205,9 @@ def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, h
     iv = (q.iv or 0) / 100 or hv20
     intrinsic = max(direction * (spot - c.strike), 0)
     moneyness = direction * (spot / c.strike - 1) * 100
-    money_label = "ATM" if abs(moneyness) < 0.5 else ("ITM" if moneyness > 0 else "OTM")
+    same_exp = sorted({x.strike for x in cons if x.expiry == c.expiry and x.instrument_type == kind})
+    atm_strike = min(same_exp, key=lambda k: abs(k - spot)) if same_exp else c.strike
+    money_label = "ATM" if c.strike == atm_strike else ("ITM" if moneyness > 0 else "OTM")
     breakeven = c.strike + entry if kind == "CE" else c.strike - entry
 
     basics = {
@@ -349,3 +371,66 @@ def template_summary(a: dict) -> str:
     if a["reasons"]:
         lines.append("Main reason: " + a["reasons"][0]["text"])
     return " ".join(lines)
+
+
+# ------------------------------------------------------------------ search suggestions
+def suggest(md: MarketData, text: str, limit: int = 12) -> dict:
+    """Suggestions while typing: symbols first, then strikes (CE and PE) around the money for the chosen expiry."""
+    p = parse_query(text)
+    raw = (text or "").strip().upper()
+    names = []
+    try:
+        names = list(getattr(md, "fno_symbols")())
+    except Exception:
+        names = []
+    sym = p["symbol"] or ""
+    exact = sym in names or (not names and sym)
+    typing_symbol = bool(raw) and " " not in raw and not exact
+    if not raw or typing_symbol or (sym and not exact):
+        pre = [n for n in names if n.startswith(sym)]
+        inner = [n for n in names if sym and sym in n and n not in pre]
+        indices = [n for n in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX") if n in names or not names]
+        pool = pre + inner if sym else indices + [n for n in names if n not in indices]
+        return {"kind": "symbol", "items": [{"label": n, "value": n + " "} for n in pool[:limit]]}
+    cons = (md.contracts([sym]) or {}).get(sym) or []
+    today = today_ist()
+    opts = [c for c in cons if c.instrument_type in ("CE", "PE") and c.expiry >= today]
+    if not opts:
+        return {"kind": "none", "items": [], "note": f"No options found for {sym}."}
+    ukey = next((c.underlying_key for c in cons if c.instrument_type != "EQ"), cons[0].underlying_key)
+    try:
+        spot = md.ltp([ukey]).get(ukey) or 0.0
+    except Exception:
+        spot = 0.0
+    exps = sorted({c.expiry for c in opts})
+    toks = raw.split()
+    if len(toks) == 2 and toks[1].isdigit() and not p["month"]:
+        p["day"] = None
+    exp = None
+    if p["expiry"]:
+        exp = min(exps, key=lambda e: abs((e - date.fromisoformat(p["expiry"])).days))
+    elif p["day"] or p["month"]:
+        exp = next((e for e in exps if (not p["day"] or e.day == p["day"]) and (not p["month"] or e.month == p["month"])), None)
+    exp = exp or next((e for e in exps if e > today), exps[0])
+    strikes = sorted({c.strike for c in opts if c.expiry == exp})
+    last = raw.split()[-1] if raw.split() else ""
+    if p["strike"] is None and last.isdigit() and not p["month"] and len(raw.split()) == 2:
+        p["strike"] = float(last)  # "NIFTY 27" is the start of a strike, not the 27th
+    if p["strike"]:
+        typed = str(int(p["strike"])) if p["strike"] == int(p["strike"]) else str(p["strike"])
+        cand = [k for k in strikes if f"{k:g}".startswith(typed)] or strikes
+        centre = p["strike"] if f"{p['strike']:g}" in {f"{k:g}" for k in strikes} else (spot or strikes[len(strikes) // 2])
+    else:
+        cand, centre = strikes, spot or strikes[len(strikes) // 2]
+    cand = sorted(cand, key=lambda k: abs(k - centre))[: max(limit // 2, 3)]
+    kinds = [p["kind"]] if p["kind"] else ["CE", "PE"]
+    atm = min(strikes, key=lambda k: abs(k - spot)) if spot else None
+    items = []
+    for k in sorted(cand):
+        for kind in kinds:
+            m = (spot - k) * (1 if kind == "CE" else -1) if spot else 0
+            tag = "" if not spot else "ATM" if k == atm else ("ITM" if m > 0 else "OTM")
+            label = f"{sym} {k:g} {kind} {exp.strftime('%d %b').upper()}"
+            items.append({"label": label, "value": label, "tag": tag, "expiry": exp.isoformat()})
+    return {"kind": "contract", "symbol": sym, "spot": round(spot, 2) if spot else None, "expiry": exp.isoformat(),
+            "items": items[:limit]}

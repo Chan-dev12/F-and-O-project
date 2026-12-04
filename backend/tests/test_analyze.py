@@ -51,3 +51,43 @@ def test_after_hours_empty_book_is_not_called_illiquid():
     assert not market_open(datetime(2026, 12, 5, 11, 0, tzinfo=IST))  # Saturday
     assert market_open(datetime(2026, 12, 4, 10, 0, tzinfo=IST))
     assert q.spread_pct in (1.0, 100.0)  # 1.0 when the market is shut right now
+
+
+def test_suggestions_symbols_then_strikes(client):
+    h = _auth(client)
+    s = client.get("/analyze/suggest?q=ban", headers=h).json()
+    assert s["kind"] == "symbol" and s["items"][0]["label"] == "BANKNIFTY"
+    atm = client.get("/analyze/suggest?q=NIFTY", headers=h).json()
+    assert atm["kind"] == "contract" and any(i["tag"] == "ATM" for i in atm["items"])
+    pre = atm["items"][0]["label"].split()[1][:3]
+    s = client.get(f"/analyze/suggest?q=NIFTY {pre}", headers=h).json()
+    assert s["kind"] == "contract" and s["items"] and all(i["label"].startswith(f"NIFTY {pre}") for i in s["items"])
+    s = client.get("/analyze/suggest?q=nifty pe", headers=h).json()
+    assert all(" PE " in i["label"] for i in s["items"])
+    e = client.get("/analyze/expiries?symbol=NIFTY", headers=h).json()
+    assert len(e["expiries"]) >= 2 and e["expiries"] == sorted(e["expiries"])
+
+
+def test_far_strike_and_default_hours(client):
+    h = _auth(client)
+    exp = client.get("/analyze/expiries?symbol=NIFTY", headers=h).json()["expiries"][0]
+    sug = client.get("/analyze/suggest?q=NIFTY", headers=h).json()
+    far = max(float(i["label"].split()[1]) for i in sug["items"]) + 800  # well away from the money
+    r = client.post("/analyze/call", headers=h, json={"q": f"NIFTY {far:g} CE", "expiry": exp, "explain": False})
+    assert r.status_code == 200, r.text
+    assert 0.5 <= r.json()["plan"]["hours"] <= 6
+
+
+def test_chart_for_index_and_option(client):
+    h = _auth(client)
+    a = client.post("/analyze/call", headers=h, json={"q": "NIFTY CE", "explain": False}).json()
+    ukey, okey = a["contract"]["underlying_key"], a["contract"]["instrument_key"]
+    for rng in ("6M", "1Y"):
+        d = client.get(f"/chart?key={ukey}&range={rng}", headers=h).json()
+        assert d["interval"] == "day" and len(d["candles"]) > 60
+        assert all(c["l"] <= min(c["o"], c["c"]) and c["h"] >= max(c["o"], c["c"]) for c in d["candles"])
+    d = client.get(f"/chart?key={ukey}&range=5D", headers=h).json()
+    assert d["interval"] == "15m" and len(d["candles"]) > 20
+    o = client.get(f"/chart?key={okey}&range=1M&option=true", headers=h).json()
+    assert o["candles"] and o["candles"] == sorted(o["candles"], key=lambda c: c["t"])
+    assert client.get(f"/chart?key={ukey}&range=9X", headers=h).status_code == 400

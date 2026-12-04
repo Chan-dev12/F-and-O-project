@@ -215,7 +215,10 @@ class DemoMarket:
         return max(hv * premium, 0.08)
 
     # ---------------------------------------------------------- option chain
-    def option_chain(self, symbol: str, underlying_key: str, expiry: date) -> ChainSnapshot:
+    def fno_symbols(self) -> list[str]:
+        return sorted(DEMO_META)
+
+    def option_chain(self, symbol: str, underlying_key: str, expiry: date, strikes_each_side: int = 18) -> ChainSnapshot:
         now = now_ist()
         spot = price_at(symbol, now)
         m = meta(symbol)

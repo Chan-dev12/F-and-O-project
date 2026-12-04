@@ -81,6 +81,7 @@ class AngelOneClient:
         self._min_gap = 1.0 / max(settings.angel_requests_per_second, 0.5)
         self._master_day: date | None = None
         self._contracts: dict[str, list[Contract]] = {}
+        self._fno_names: set[str] = set()
         self._tsym: dict[str, str] = {}  # instrument_key -> tradingsymbol
         self._greeks_cache: dict[tuple, tuple[float, dict]] = {}
 
@@ -165,8 +166,10 @@ class AngelOneClient:
                     key = f"NSE|{it['token']}"
                     spot_keys.setdefault(name, key)
                     self._tsym[key] = sym
-                elif seg == "NFO" and name in wanted and itype in ("OPTSTK", "OPTIDX", "FUTSTK", "FUTIDX"):
-                    rows.append(it)
+                elif seg == "NFO" and itype in ("OPTSTK", "OPTIDX", "FUTSTK", "FUTIDX"):
+                    self._fno_names.add(name)
+                    if name in wanted:
+                        rows.append(it)
         for k, (_, token) in INDEX_SPOT.items():  # fall back to well-known index tokens
             spot_keys.setdefault(k, f"NSE|{token}")
         for sym in wanted:
@@ -198,6 +201,12 @@ class AngelOneClient:
         if self._master_day != today_ist() or any(s not in self._contracts for s in wanted):
             self.load_master(list(set(wanted) | set(self._contracts)))
         return {s: self._contracts.get(s, []) for s in wanted}
+
+    def fno_symbols(self) -> list[str]:
+        """Every underlying with NSE futures or options (for search suggestions)."""
+        if not self._fno_names:
+            self.contracts(["NIFTY"])
+        return sorted(self._fno_names)
 
     def tradingsymbol(self, instrument_key: str) -> str:
         return self._tsym.get(instrument_key, instrument_key)

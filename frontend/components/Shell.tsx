@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ChartModal } from "@/components/PriceChart";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, api, getToken, logout, openStream, post } from "@/lib/api";
@@ -72,6 +73,7 @@ function Desk({ children, path }: { children: React.ReactNode; path: string }) {
   const [open, setOpen] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
   const firstPrices = useRef<Record<string, number>>({});
+  const [chartFor, setChartFor] = useState<{ key: string; name: string } | null>(null);
 
   useEffect(() => {
     setTheme((document.documentElement.dataset.theme as "light" | "dark") || "light");
@@ -177,7 +179,7 @@ function Desk({ children, path }: { children: React.ReactNode; path: string }) {
             const base = firstPrices.current[i.key];
             const ch = q && base ? (q.ltp / base - 1) * 100 : null;
             return (
-              <div className="idx" key={i.key}>
+              <button type="button" className="idx" key={i.key} onClick={() => setChartFor(i)} title={`Show the ${i.name} chart`}>
                 <div className="n">{i.name}</div>
                 <div>
                   <span className="p num">{q ? price(q.ltp) : "…"}</span>
@@ -185,7 +187,7 @@ function Desk({ children, path }: { children: React.ReactNode; path: string }) {
                     <span className={`c num ${ch > 0 ? "up" : ch < 0 ? "down" : ""}`}>{ch > 0 ? "+" : ""}{ch.toFixed(2)}%</span>
                   )}
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
@@ -195,6 +197,10 @@ function Desk({ children, path }: { children: React.ReactNode; path: string }) {
         <main className="page">{children}</main>
       </div>
       {health && <Assistant />}
+      {chartFor && (
+        <ChartModal instrumentKey={chartFor.key} title={chartFor.name}
+          option={/\b(CE|PE)\b|CE$|PE$/.test(chartFor.name)} onClose={() => setChartFor(null)} />
+      )}
     </DeskCtx.Provider>
   );
 }
