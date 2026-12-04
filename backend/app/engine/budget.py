@@ -18,6 +18,7 @@ from ..config import Settings
 from ..market.base import ChainSnapshot, Contract, MarketData
 from . import indicators as ind
 from .sizing import Budget, size_option_buy, size_position
+from .spreads import build_spread_fits
 
 
 @dataclass
@@ -30,6 +31,7 @@ class FilterInputs:
     allow_stock_options: bool = True
     allow_futures: bool = False
     allow_stocks: bool = True  # buy the stock itself (delivery), long only
+    allow_spreads: bool = True  # defined-risk vertical spreads (debit and credit)
 
     @property
     def budget(self) -> Budget:
@@ -133,6 +135,10 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
                     "cost_per_lot": round(entry * c.lot_size, 2), "risk_per_lot": round((entry - stop) * c.lot_size, 2),
                     "stop": round(stop, 2), "target": round(entry + s.target_r * (entry - stop), 2), **sz,
                 })
+            if s.enable_spreads and inp.allow_spreads:
+                spreads = build_spread_fits(chain, by_key, budget, s, today, res.rejects)
+                res.examined += 4
+                res.fits.extend(spreads)
     else:
         res.rejects["options not allowed for this type"] += 1
 

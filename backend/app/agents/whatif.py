@@ -84,6 +84,8 @@ def compute(wi: WhatIf, cand: dict, verified: dict | None, inputs: dict, candles
         entry, lot = verified["entry"], verified["lot_size"]
         stop = entry * (1 - stop_pct / 100) if (wi.stop_pct and verified["kind"] in ("CE", "PE")) else verified["stop"]
         risk_per_lot = abs(entry - stop) * lot
+        if verified["kind"] == "SPREAD":  # spreads are sized on their defined worst case
+            risk_per_lot = verified["max_loss"] / max(verified["lots"], 1)
         cost = verified["capital_used"] / max(verified["lots"], 1)
         sz = size_position(Budget(capital, risk_pct, inputs.get("tolerance_pct", 0)), cost, risk_per_lot)
         data["sizing"] = sz

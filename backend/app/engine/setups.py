@@ -64,6 +64,12 @@ TEST_INFO: dict[str, dict] = {
                             "use": "If options price a bigger move than usually happens, buyers are overpaying."},
     "option.contract": {"name": "Option contract tests", "what": "Odds of finishing past breakeven, odds of hitting the target within the hold, time decay over the hold, IV vs realised volatility, and a what-if P&L grid.",
                         "use": "Checks whether this specific strike and expiry give the idea a fair chance."},
+    "oi": {"name": "Open interest (OI)", "what": "Where option writers sit: PCR (put OI / call OI), max pain (the expiry price where option buyers collect least), the call wall (most call OI above spot) and put wall (most put OI below spot), fresh OI added today, and the futures build-up from Angel One.",
+           "use": "Walls often act as resistance and support; a long trade straight into a big call wall needs a reason. It reads crowd positioning, not the future.",
+           "rules": "Bias score: +1 for PCR 1.0-1.6, +1 if fresh put writing beats call writing, +1 for long build-up or short covering; the opposite subtracts. Capped at plus or minus 2."},
+    "spread": {"name": "Vertical spreads", "what": "Two options of the same expiry. Debit spread (bull call / bear put): buy near the money, sell further out; cheaper and less time decay than a plain buy, profit capped. Credit spread (bull put / bear call): sell an out-of-the-money option, buy one further out as insurance; wins if price simply does not move hard against you.",
+               "use": "Credit spreads when options are expensive (IV well above realised volatility), debit spreads when they are cheap. Both have a known worst case, so the size is set on that worst case.",
+               "rules": "Exits are fixed: debit spreads stop at a 50% loss of the debit and take profit at 75% of the maximum; credit spreads take profit when half the credit is earned and stop at 2x the credit. Odds come from this stock's own history of moves to expiry."},
     "verdict": {"name": "Strategy verdict", "what": "Working: grade A or B and profitable on recent data. Weak: grade C, or profitable overall but not recently. Not working: grade D or losing money.",
                 "use": "Only 'working' strategies with a signal today can be proposed with confidence."},
 }

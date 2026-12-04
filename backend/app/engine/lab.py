@@ -19,7 +19,9 @@ from . import context as ctx
 from . import indicators as ind
 from .backtest import run_backtest, summarize
 from .budget import BudgetResult
+from .oi import analyze_oi
 from .option_tests import contract_score, contract_tests, futures_tests, implied_move
+from .spreads import spread_score, spread_tests
 from .setups import SETUP_INFO, SETUPS, strategy_verdict
 
 Emit = Callable[[dict], None]
@@ -91,11 +93,17 @@ def analyze_underlying(symbol: str, df: pd.DataFrame, index_df: pd.DataFrame | N
 
 
 def option_report(report: dict, budget: BudgetResult, candles: pd.DataFrame, today: date, s: Settings,
-                  hold: int, emit: Emit | None = None) -> dict:
-    """Tests for the best contracts in the direction(s) that have an active setup."""
-    out = {"implied_moves": [], "contracts": [], "futures": []}
+                  hold: int, emit: Emit | None = None, buildup: str | None = None) -> dict:
+    """Tests for the best contracts (and spreads) in the direction(s) that have an active setup,
+    plus open-interest positioning for every expiry examined."""
+    out = {"implied_moves": [], "contracts": [], "futures": [], "spreads": [], "oi": [], "prefer_credit": False}
     for chain in budget.chains.values():
         out["implied_moves"].append(implied_move(chain, candles, today))
+        out["oi"].append(analyze_oi(chain, buildup))
+    hv20 = report["context"]["volatility"].get("hv20_pct") or 0
+    atm_iv = next((im["atm_iv"] for im in out["implied_moves"] if im.get("atm_iv")), None)
+    out["atm_iv_hv_ratio"] = round(atm_iv / hv20, 3) if atm_iv and hv20 else None
+    out["prefer_credit"] = bool(out["atm_iv_hv_ratio"] and out["atm_iv_hv_ratio"] >= s.credit_spread_iv_hv)
     wanted = []
     if report["best_long"]:
         wanted.append(("CE", 1))
@@ -112,6 +120,15 @@ def option_report(report: dict, budget: BudgetResult, candles: pd.DataFrame, tod
             tests.append(t)
         tests.sort(key=lambda t: -t["score"])
         out["contracts"].extend(tests[:3])
+        want_dir = "long" if direction == 1 else "short"
+        sp_tests = []
+        for fit in [f for f in budget.fits if f["kind"] == "SPREAD" and f["direction"] == want_dir]:
+            t = spread_tests(fit, candles, today, s)
+            t["score"] = spread_score(t, out["prefer_credit"])
+            sp_tests.append(t)
+        for credit in (False, True):  # best debit and best credit spread for this direction
+            best = sorted([t for t in sp_tests if t["credit"] == credit], key=lambda t: -t["score"])[:1]
+            out["spreads"].extend(best)
         for fut in [f for f in budget.fits if f["kind"] == "FUT"]:
             out["futures"].append(futures_tests(fut, candles, hold, direction))
         if direction == 1:  # cash stocks: long only (no overnight shorting in delivery)
@@ -126,7 +143,7 @@ def option_report(report: dict, budget: BudgetResult, candles: pd.DataFrame, tod
 
 def candidate_score(report: dict, options: dict) -> float:
     best = [b for b in (report["best_long"], report["best_short"]) if b]
-    if not best or not (options["contracts"] or options["futures"]):
+    if not best or not (options["contracts"] or options["futures"] or options.get("spreads")):
         return -99.0
     top = max(best, key=lambda b: (GRADE_POINTS[b["grade"]], b["oos_avg_r"]))
     if top["verdict"] not in ("working", "weak"):
@@ -138,6 +155,10 @@ def candidate_score(report: dict, options: dict) -> float:
     if sim.get("k"):
         up = sim["pct_up"] >= 55
         score += 0.5 if (up and top["direction"] == "long") or (not up and top["direction"] == "short") else -0.3
+    oi = next((o for o in options.get("oi") or [] if o.get("pcr") is not None), None)
+    if oi:  # open-interest positioning agreeing (or not) with the trade direction
+        lean = oi["bias_score"] if top["direction"] == "long" else -oi["bias_score"]
+        score += 0.2 * lean
     return round(score, 3)
 
 
@@ -159,6 +180,7 @@ def flatten(candidate: dict) -> dict[str, float]:
     put("similar_days", rep["similar_days"])
     for im in candidate["options"]["implied_moves"]:
         put(im["test_id"], im)
-    for t in candidate["options"]["contracts"] + candidate["options"]["futures"]:
+    opts = candidate["options"]
+    for t in opts["contracts"] + opts["futures"] + opts.get("spreads", []) + opts.get("oi", []):
         put(t["test_id"], t)
     return flat

@@ -19,7 +19,23 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: DATA_MODE
-        value: upstox
+        value: angelone
+      # Angel One SmartAPI (smartapi.angelone.in -> Add App). Data works from Render;
+      # real ORDERS only work from the static IP you registered in the app (Render has none).
+      - key: ANGEL_API_KEY
+        sync: false
+      - key: ANGEL_CLIENT_CODE
+        sync: false
+      - key: ANGEL_MPIN
+        sync: false
+      - key: ANGEL_TOTP_SECRET
+        sync: false
+      - key: ORDERS_ENABLED
+        value: "false"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
       - key: UPSTOX_ANALYTICS_TOKEN
         sync: false
       - key: LLM_MODE

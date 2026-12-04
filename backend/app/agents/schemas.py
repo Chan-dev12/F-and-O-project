@@ -17,7 +17,8 @@ class Evidence(BaseModel):
 class Thesis(BaseModel):
     decision: Literal["PROPOSE", "NO_SETUP"]
     instrument_key: str | None = None
-    strategy: Literal["BUY_CE", "BUY_PE", "LONG_FUT", "SHORT_FUT", "BUY_STOCK"] | None = None
+    strategy: Literal["BUY_CE", "BUY_PE", "LONG_FUT", "SHORT_FUT", "BUY_STOCK", "BULL_CALL_SPREAD",
+                      "BEAR_PUT_SPREAD", "BULL_PUT_SPREAD", "BEAR_CALL_SPREAD"] | None = None
     setup_id: str | None = Field(default=None, description="test_id of the main active setup")
     entry_price: float | None = None
     entry_zone_low: float | None = None
@@ -37,7 +38,7 @@ class Objection(BaseModel):
     id: str = Field(description="O1, O2, ...")
     severity: Literal["fatal", "major", "minor"]
     category: Literal["event", "volatility", "time_decay", "liquidity", "trend", "evidence", "lesson",
-                      "sizing", "correlation", "live_price", "other"] = "other"
+                      "sizing", "correlation", "live_price", "open_interest", "other"] = "other"
     claim: str
     evidence: list[Evidence] = Field(default_factory=list)
     lesson_key: str | None = None

@@ -23,7 +23,36 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./fno_agent.db"
 
     # --- Market data ------------------------------------------------------
-    data_mode: str = "demo"  # "upstox" (real data) or "demo" (synthetic data for testing)
+    # "angelone" (your Angel One account, free SmartAPI), "upstox", or "demo" (synthetic data)
+    data_mode: str = "demo"
+
+    # --- Angel One SmartAPI (free) ------------------------------------------
+    # smartapi.angelone.in -> create an app -> API key. Client code = your Angel One login ID.
+    # MPIN = your 4-digit login PIN. TOTP secret = the text under the QR code when you enable TOTP.
+    angel_api_key: str = ""
+    angel_client_code: str = ""
+    angel_mpin: str = ""
+    angel_totp_secret: str = ""
+    angel_instruments_url: str = (
+        "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
+    )
+    angel_requests_per_second: float = 3.0
+
+    # --- Real orders (OFF by default) ---------------------------------------
+    # Orders are only sent after you preview them and type the confirm phrase. Angel One accepts
+    # API orders only from your registered static IP (since 1 Apr 2026), and algo orders must be
+    # LIMIT / STOPLOSS_LIMIT (market and IOC orders are not allowed), so that is all we send.
+    orders_enabled: bool = False
+    order_confirm_phrase: str = "PLACE ORDER"
+    max_order_value: float = 200000.0  # hard cap per order, in rupees
+    place_stoploss_gtt: bool = True  # also create a GTT stop-loss rule after the entry order
+
+    # --- Alerts (free Telegram bot) -----------------------------------------
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    trade_manager_interval_seconds: int = 30
+
+    # --- Upstox (optional alternative data source) -----------------------------
     upstox_analytics_token: str = ""
     upstox_base_url: str = "https://api.upstox.com"
     upstox_instruments_url: str = (
@@ -75,11 +104,27 @@ class Settings(BaseSettings):
     charges_fixed_per_order: float = 23.6
     charges_pct_turnover: float = 0.12
 
+    # --- Spreads ------------------------------------------------------------
+    enable_spreads: bool = True
+    credit_spread_iv_hv: float = 1.25  # IV this much above realised vol -> prefer selling premium
+    debit_spread_stop_pct: float = 50.0  # exit a debit spread after losing half the debit
+    debit_spread_target_pct: float = 75.0  # take profit at 75% of the spread's max value
+    credit_spread_target_pct: float = 50.0  # take profit when half the credit is earned
+    credit_spread_stop_mult: float = 2.0  # stop when the spread costs 2x the credit to close
+    credit_min_pop: float = 0.60  # credit spreads need this historical probability of profit
+    credit_min_reward_risk: float = 0.30  # credit spreads earn less than they risk; this is their floor
+
     # --- Risk gate ----------------------------------------------------------
     daily_loss_limit_pct: float = 3.0
     max_consecutive_losses_per_day: int = 2
     max_open_positions: int = 3
     min_reward_risk: float = 1.8
+    max_portfolio_heat_pct: float = 6.0  # total open risk across all positions, % of capital
+    avoid_first_minutes: int = 15  # no new entries in the first N minutes after 9:15
+    no_new_trades_after: str = "15:00"  # no new entries after this time (IST)
+    volatility_sizing: bool = True  # shrink size when volatility is unusually high
+    high_vol_size_factor: float = 0.5  # lots are multiplied by this when volatility is "high"
+    max_worst_case_pct: float = 5.0  # gap/expiry worst case of an option or spread, % of capital
 
     # --- Learning -------------------------------------------------------------
     lesson_min_n: int = 4
@@ -110,6 +155,14 @@ class Settings(BaseSettings):
     @property
     def origins_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.frontend_origins.split(",") if o.strip()]
+
+    @property
+    def angel_configured(self) -> bool:
+        return bool(self.angel_api_key and self.angel_client_code and self.angel_mpin and self.angel_totp_secret)
+
+    @property
+    def telegram_configured(self) -> bool:
+        return bool(self.telegram_bot_token and self.telegram_chat_id)
 
     @property
     def is_postgres(self) -> bool:

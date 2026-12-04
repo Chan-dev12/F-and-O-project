@@ -13,12 +13,18 @@ _pool = None
 
 
 class AppServices:
-    def __init__(self, md, live, brains, graph, runner, checkpointer_kind: str):
+    def __init__(self, md, live, brains, graph, runner, checkpointer_kind: str, broker=None, manager=None,
+                 telegram=None):
         self.md, self.live, self.brains, self.graph, self.runner = md, live, brains, graph, runner
         self.checkpointer_kind = checkpointer_kind
+        self.broker, self.manager, self.telegram = broker, manager, telegram
 
 
 def _market(settings):
+    if settings.data_mode == "angelone":
+        from .market.angelone import AngelOneClient
+
+        return AngelOneClient(settings)
     if settings.data_mode == "upstox":
         from .market.upstox import UpstoxClient
 
@@ -53,15 +59,23 @@ def init_services() -> AppServices:
     from .market.live import LivePrices
     from .runner import RunManager
 
+    from .manager import TradeManager
+    from .market.broker import PaperBroker
+    from .notify import Telegram
+
     s = get_settings()
     md = _market(s)
+    broker = md if s.data_mode == "angelone" else PaperBroker(s)  # your Angel One account, or paper
     live = LivePrices(md, interval=2.0)
     brains = Brains(s)
     saver, kind = _checkpointer(s)
-    graph = build_graph(Services(s, md, live, brains), saver)
-    _svc = AppServices(md, live, brains, graph, RunManager(graph), kind)
+    graph = build_graph(Services(s, md, live, brains, broker), saver)
+    tg = Telegram(s)
+    manager = TradeManager(s, md, live, broker, tg)
+    _svc = AppServices(md, live, brains, graph, RunManager(graph), kind, broker, manager, tg)
     live.start()
-    log.info("services ready: data=%s llm=%s checkpointer=%s", md.name, brains.mode, kind)
+    manager.start()
+    log.info("services ready: data=%s broker=%s llm=%s checkpointer=%s", md.name, broker.name, brains.mode, kind)
     return _svc
 
 
@@ -73,6 +87,8 @@ def shutdown() -> None:
     global _svc
     if _svc is not None:
         _svc.live.stop()
+        if _svc.manager:
+            _svc.manager.stop()
     if _pool is not None:
         _pool.close()
     _svc = None

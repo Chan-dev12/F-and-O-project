@@ -5,6 +5,7 @@ import { api, openStream, post } from "@/lib/api";
 import { pct, pctRaw, price, rMult, rupees, setupLabel, strategyLabel } from "@/lib/format";
 import Info, { InfoText, VerdictChip } from "@/components/Info";
 import TradeDialog from "@/components/TradeDialog";
+import OrderTicket from "@/components/OrderTicket";
 import { useDesk } from "@/components/Shell";
 
 type Turn = {
@@ -104,7 +105,12 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   const [s, dispatch] = useReducer(reducer, init);
   const [meta, setMeta] = useState<any>(null);
   const [run, setRun] = useState<any>(null);
-  const { watch, quotes } = useDesk();
+  const { watch, quotes, setRunId } = useDesk();
+
+  useEffect(() => {
+    setRunId(id);
+    return () => setRunId(null);
+  }, [id, setRunId]);
 
   useEffect(() => {
     api(`/runs/${id}`).then(setRun).catch(() => {});
@@ -115,11 +121,12 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
 
   // put the debated instruments on the live tape
   const watched = useMemo(() => {
-    const items: { key: string; name: string }[] = [];
-    for (const t of s.turns) for (const [k, v] of Object.entries<any>(t.live || {})) items.push({ key: k, name: v.name });
-    return items;
-  }, [s.turns]);
-  useEffect(() => { if (watched.length) watch(watched.slice(-6)); }, [watched, watch]);
+    const items: { key: string; name: string }[] = s.results.filter((r) => r.instrument_key).map((r) => ({ key: r.instrument_key, name: r.contract }));
+    const recent: { key: string; name: string }[] = [];
+    for (const t of s.turns) for (const [k, v] of Object.entries<any>(t.live || {})) recent.push({ key: k, name: v.name });
+    return [...items, ...recent.slice(-6)];
+  }, [s.turns, s.results]);
+  useEffect(() => { if (watched.length) watch(watched.slice(0, 8)); }, [watched, watch]);
   useEffect(() => () => watch([]), [watch]);
 
   const symbols = Object.keys(s.tests);
@@ -269,7 +276,57 @@ function StrategyPanel({ symbols, s, meta }: { symbols: string[]; s: S; meta: an
           </div>
         </>
       )}
+      {s.options[sym]?.spreads?.length > 0 && (
+        <>
+          <h3 style={{ marginTop: 22, marginBottom: 6 }}>Spreads tested <Info info={tinfo["spread"]} label="spreads" /></h3>
+          <p className="small" style={{ marginTop: 0 }}>
+            Options are {s.options[sym].prefer_credit ? "expensive: credit spreads preferred" : "fairly priced: debit spreads or plain buys preferred"}
+            {s.options[sym].atm_iv_hv_ratio ? ` (IV ÷ HV ${s.options[sym].atm_iv_hv_ratio.toFixed(2)})` : ""}.
+          </p>
+          <div className="scroll-x">
+            <table className="table">
+              <thead><tr><th>Spread</th><th className="r">Net</th><th className="r">Max profit / lot</th><th className="r">Max loss / lot</th><th className="r">Odds past breakeven</th><th className="r">Lots</th></tr></thead>
+              <tbody>
+                {s.options[sym].spreads.map((t: any) => (
+                  <tr key={t.instrument_key}>
+                    <td>{strategyLabel(t.strategy)}<span className="small" style={{ display: "block" }}>{t.contract}</span></td>
+                    <td className="r num">{price(t.entry)} {t.credit ? "cr" : "dr"}</td>
+                    <td className="r num up">{rupees(t.max_profit_per_lot)}</td>
+                    <td className="r num down">{rupees(t.max_loss_per_lot)}</td>
+                    <td className="r num">{pct(t.hist_prob_breakeven)}</td>
+                    <td className="r num">{t.lots}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {s.options[sym]?.oi?.some((o: any) => o.pcr != null) && <OIView oi={s.options[sym].oi.filter((o: any) => o.pcr != null)} info={tinfo["oi"]} />}
     </section>
+  );
+}
+
+function OIView({ oi, info }: { oi: any[]; info?: InfoText }) {
+  return (
+    <>
+      <h3 style={{ marginTop: 22, marginBottom: 8 }}>Open interest <Info info={info} label="open interest" /></h3>
+      {oi.map((o) => (
+        <div key={o.test_id} style={{ marginBottom: 12 }}>
+          <div className="small" style={{ marginBottom: 6 }}>
+            Expiry {o.expiry} · reading <b className={o.bias === "bullish" ? "up" : o.bias === "bearish" ? "down" : ""}>{o.bias}</b>
+            {o.futures_buildup !== "n/a" ? ` · futures: ${o.futures_buildup}` : ""}
+          </div>
+          <div className="facts" style={{ maxWidth: "none", marginTop: 0 }}>
+            <div><span>PCR (OI)</span>{o.pcr?.toFixed(2)}</div>
+            <div><span>Max pain</span>{o.max_pain} ({pctRaw(o.max_pain_dist_pct)})</div>
+            <div><span>Call wall (resistance)</span>{o.call_wall ?? "–"} <span className="small">+{pctRaw(o.call_wall_dist_pct)}</span></div>
+            <div><span>Put wall (support)</span>{o.put_wall ?? "–"} <span className="small">−{pctRaw(o.put_wall_dist_pct)}</span></div>
+          </div>
+          {o.reasons?.length > 0 && <p className="note">{o.reasons.join("; ")}.</p>}
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -364,14 +421,32 @@ function VerifyView({ v }: { v: any }) {
         <div><span>Max loss</span>{rupees(v.max_loss)}</div>
         <div><span>Reward : risk</span>{v.reward_risk}</div>
         <div><span>Expected value</span>{rupees(v.expected_value)}{v.charges_estimated ? " (est. charges)" : ""}</div>
+        {v.worst_case_loss != null && <div><span>Worst case</span>{rupees(v.worst_case_loss)}</div>}
+        {v.credit && <div><span>Odds of profit (history)</span>{pct(v.pop)}</div>}
       </div>
+      {v.legs && <Legs legs={v.legs} />}
       <p className="note">Checked by code: {v.good_evidence?.length || 0} cited numbers verified{v.bad_evidence?.length ? `, ${v.bad_evidence.length} dropped` : ""}. {v.notes?.join(" ")}</p>
     </>
   );
 }
 
+function Legs({ legs }: { legs: any[] }) {
+  return (
+    <div className="legs">
+      {legs.map((l) => (
+        <div className="leg" key={l.instrument_key}>
+          <span className={`side-tag ${l.side === "BUY" ? "buy" : "sell"}`}>{l.side}</span>
+          <span>{l.trading_symbol}</span>
+          <span className="num muted">@ {price(l.live ?? l.price)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Seal({ r, quotes }: { r: any; quotes: Record<string, any> }) {
   const [dialog, setDialog] = useState<null | "paper" | "real">(null);
+  const [ticket, setTicket] = useState(false);
   const word = r.decision === "NO_SETUP" ? "No trade" : r.decision;
   const live = r.instrument_key ? quotes[r.instrument_key]?.ltp : null;
   return (
@@ -380,6 +455,7 @@ function Seal({ r, quotes }: { r: any; quotes: Record<string, any> }) {
       <div>
         <div className="what">{r.symbol}{r.contract ? `: ${strategyLabel(r.strategy)} ${r.contract}` : ""}</div>
         <div className="small">{r.summary}</div>
+        {r.legs && <Legs legs={r.legs} />}
         {r.contract && (
           <div className="figs">
             <div><span>Entry</span><b className="num">{price(r.entry)}</b></div>
@@ -387,7 +463,7 @@ function Seal({ r, quotes }: { r: any; quotes: Record<string, any> }) {
             <div><span>Stop</span><b className="num">{price(r.stop)}</b></div>
             <div><span>Target</span><b className="num">{price(r.target)}</b></div>
             <div><span>Size</span><b className="num">{r.lots} × {r.lot_size}</b></div>
-            <div><span>Max loss</span><b className="num">{rupees(r.max_loss)}</b></div>
+            <div><span>{r.legs ? "Max loss (worst case)" : "Max loss"}</span><b className="num">{rupees(r.max_loss)}</b></div>
             <div><span>Confidence</span><b className="num">{pct(r.confidence)}</b></div>
             <div><span>Time stop</span><b className="num">{r.time_stop_days} days</b></div>
           </div>
@@ -396,12 +472,16 @@ function Seal({ r, quotes }: { r: any; quotes: Record<string, any> }) {
         {r.top_risk && <p className="note"><b>Biggest risk:</b> {r.top_risk}</p>}
         {r.contract && (
           <div className="actions" style={{ marginTop: 12 }}>
-            <button className={`btn ${r.decision === "TAKE" ? "primary" : ""}`} onClick={() => setDialog("paper")}>Record paper trade</button>
-            <button className="btn" onClick={() => setDialog("real")}>Record real trade</button>
+            {r.decision !== "NO_SETUP" && r.decision !== "SKIP" && (
+              <button className={`btn ${r.decision === "TAKE" ? "primary" : ""}`} onClick={() => setTicket(true)}>Place order…</button>
+            )}
+            <button className="btn" onClick={() => setDialog("paper")}>Log paper trade</button>
+            <button className="btn ghost" onClick={() => setDialog("real")}>Log a trade I placed myself</button>
           </div>
         )}
       </div>
       {dialog && <TradeDialog mode={dialog} r={r} live={live} onClose={() => setDialog(null)} />}
+      {ticket && <OrderTicket decisionId={r.decision_id} onClose={() => setTicket(false)} />}
     </div>
   );
 }
