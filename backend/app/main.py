@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 from contextlib import asynccontextmanager
 
@@ -39,7 +40,12 @@ async def lifespan(_app: FastAPI):
 
 
 settings = get_settings()
-app = FastAPI(title="F&O Debate Desk", version="1.0", lifespan=lifespan)
+_fastapi_kwargs: dict = {}
+if "telemetry" in inspect.signature(FastAPI.__init__).parameters:
+    # Newer FastAPI ships built-in OpenTelemetry. On Render it crashed every request (500 on /health)
+    # with an opentelemetry version mismatch; this app does not use it, so switch it off.
+    _fastapi_kwargs["telemetry"] = {"tracing": False, "metrics": False, "logs": False, "operation_spans": False}
+app = FastAPI(title="F&O Debate Desk", version="1.0", lifespan=lifespan, **_fastapi_kwargs)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.origins_list,
