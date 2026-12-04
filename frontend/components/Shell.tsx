@@ -41,7 +41,7 @@ const NAV = [
   { href: "/journal", label: "Journal" },
   { href: "/lessons", label: "Lessons" },
   { href: "/report", label: "Report" },
-  { href: "/calendar", label: "Events" },
+  { href: "/calendar", label: "News & events" },
 ];
 
 function marketOpen(): boolean {

@@ -50,7 +50,7 @@ def compute(wi: WhatIf, cand: dict, verified: dict | None, inputs: dict, candles
     risk_pct = wi.risk_pct or inputs["risk_pct"]
     capital = wi.capital or inputs["capital"]
     stop_pct = wi.stop_pct or s.option_stop_pct
-    target_r = wi.target_r or s.target_r
+    target_r = wi.target_r or inputs.get("target_r") or s.target_r
     data: dict = {"changes": {k: v for k, v in wi.model_dump().items() if v is not None}}
     lines = [f"WHAT-IF RESULTS ({', '.join(f'{k}={v}' for k, v in data['changes'].items())}):"]
 

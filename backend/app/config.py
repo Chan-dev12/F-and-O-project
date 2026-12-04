@@ -52,6 +52,13 @@ class Settings(BaseSettings):
     telegram_chat_id: str = ""
     trade_manager_interval_seconds: int = 30
 
+    # --- Web news (free Google News RSS; Gemini classifies the headlines) ------
+    news_enabled: bool = True
+    news_refresh_minutes: int = 30
+    news_symbols_max: int = 12  # how many of your symbols get their own news search
+    news_lookback_hours: int = 36  # how far back the agents look at headlines
+    news_rss_url: str = "https://news.google.com/rss/search"
+
     # --- Upstox (optional alternative data source) -----------------------------
     upstox_analytics_token: str = ""
     upstox_base_url: str = "https://api.upstox.com"

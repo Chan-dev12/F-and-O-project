@@ -97,6 +97,17 @@ def build_context(question: str, page: str | None, run_id: str | None) -> str:
         lessons = db.scalars(select(Lesson).where(Lesson.active.is_(True), Lesson.muted.is_(False)).limit(5)).all()
         for l in lessons:
             lines.append(f"- LESSON: {l.text} (n={l.n}, loss rate {l.loss_rate:.0%})")
+    try:
+        from ..news import news_rows
+
+        top = news_rows(24, None, "medium", 40)
+        top = sorted(top, key=lambda n: n["impact"] != "high")[:6]
+        if top:
+            lines.append("NEWS (web headlines, last 24h, may be incomplete):")
+            for n in top:
+                lines.append(f"- [{n['impact']}, {n['direction']}, {', '.join(n['symbols']) or 'market'}] {n['title']} ({n['source']}, {n['published_at'][5:16]})")
+    except Exception:
+        pass
     lines.append(f"Risk rules: max loss/day {s.daily_loss_limit_pct}% of capital, max {s.max_open_positions} open positions, "
                  f"min reward:risk {s.min_reward_risk}, portfolio heat cap {s.max_portfolio_heat_pct}%, option stop {s.option_stop_pct}% of premium")
     # live prices for symbols mentioned in the question

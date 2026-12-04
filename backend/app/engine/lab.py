@@ -93,7 +93,7 @@ def analyze_underlying(symbol: str, df: pd.DataFrame, index_df: pd.DataFrame | N
 
 
 def option_report(report: dict, budget: BudgetResult, candles: pd.DataFrame, today: date, s: Settings,
-                  hold: int, emit: Emit | None = None, buildup: str | None = None) -> dict:
+                  hold: int, emit: Emit | None = None, buildup: str | None = None, target_r: float | None = None) -> dict:
     """Tests for the best contracts (and spreads) in the direction(s) that have an active setup,
     plus open-interest positioning for every expiry examined."""
     out = {"implied_moves": [], "contracts": [], "futures": [], "spreads": [], "oi": [], "prefer_credit": False}
@@ -115,7 +115,7 @@ def option_report(report: dict, budget: BudgetResult, candles: pd.DataFrame, tod
             chain = budget.chains.get(fit["expiry"])
             if chain is None:
                 continue
-            t = contract_tests(fit, chain, candles, today, hold, s.option_stop_pct, s.target_r, s.risk_free_rate)
+            t = contract_tests(fit, chain, candles, today, hold, s.option_stop_pct, target_r or s.target_r, s.risk_free_rate)
             t["score"] = contract_score(t)
             tests.append(t)
         tests.sort(key=lambda t: -t["score"])

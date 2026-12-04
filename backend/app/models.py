@@ -9,6 +9,8 @@ weekly_reports     - cached weekly report snapshots
 iv_history         - daily ATM IV per underlying (builds IV percentile over time)
 alerts             - stop / target / trailing-stop / WAIT-trigger alerts from the trade manager
 broker_orders      - orders sent to Angel One (or paper-recorded) after you confirmed them
+news_items         - web headlines (India and world) with their likely market impact
+budget_changes     - budget edits made while a debate is running
 """
 
 from __future__ import annotations
@@ -220,3 +222,39 @@ class BrokerOrder(Base):
     gtt_ids: Mapped[list] = mapped_column(JSON, default=list)
     message: Mapped[str] = mapped_column(Text, default="")
     raw: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class NewsItem(Base):
+    """A web headline (India or world) classified for its likely market impact."""
+
+    __tablename__ = "news_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String(40), unique=True)  # hash of the normalised headline
+    title: Mapped[str] = mapped_column(String(300))
+    link: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(80), default="")
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    region: Mapped[str] = mapped_column(String(8), default="india")  # india|world|stock
+    query: Mapped[str] = mapped_column(String(80), default="")
+    impact: Mapped[str] = mapped_column(String(8), default="low")  # high|medium|low|none
+    direction: Mapped[str] = mapped_column(String(8), default="unclear")  # bullish|bearish|mixed|unclear
+    kind: Mapped[str] = mapped_column(String(16), default="other")
+    scope: Mapped[str] = mapped_column(String(8), default="market")  # market|sector|stock
+    symbols: Mapped[list] = mapped_column(JSON, default=list)
+    event_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    why: Mapped[str] = mapped_column(String(200), default="")
+    classified_by: Mapped[str] = mapped_column(String(8), default="rules")  # gemini|rules
+
+
+class BudgetChange(Base):
+    """A budget edit made while a debate is running; applied before the next agent turn."""
+
+    __tablename__ = "budget_changes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(32), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    inputs: Mapped[dict] = mapped_column(JSON, default=dict)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

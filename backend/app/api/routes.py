@@ -23,7 +23,7 @@ from ..learning import report as report_mod
 from ..learning.journal import close_trade_row
 from ..learning.tags import trade_tags
 from ..market.base import IST, add_trading_days, now_ist, today_ist
-from ..models import CalendarEvent, Decision, Lesson, Run, RunEvent, Trade, WeeklyReport, utcnow
+from ..models import BudgetChange, CalendarEvent, Decision, Lesson, Run, RunEvent, Trade, WeeklyReport, utcnow
 from ..state import services
 
 router = APIRouter()
@@ -67,7 +67,7 @@ def meta():
         "universe": s.universe_list,
         "defaults": {"capital": 100000, "risk_pct": 1.5, "tolerance_pct": 10, "hold_days": 3, "allow_index_options": True,
                      "allow_stock_options": True, "allow_futures": False, "allow_stocks": True, "allow_spreads": True,
-                     "review_before_verdict": True},
+                     "review_before_verdict": True, "target_r": s.target_r},
         "rules": {"daily_loss_limit_pct": s.daily_loss_limit_pct, "max_open_positions": s.max_open_positions,
                   "min_reward_risk": s.min_reward_risk, "option_stop_pct": s.option_stop_pct, "target_r": s.target_r,
                   "max_consecutive_losses_per_day": s.max_consecutive_losses_per_day,
@@ -93,6 +93,7 @@ class RunIn(BaseModel):
     allow_spreads: bool = True
     review_before_verdict: bool = True
     max_candidates: int = Field(default=3, ge=1, le=6)
+    target_r: float = Field(default=2.0, ge=1.0, le=10)
 
 
 def _run_dict(r: Run) -> dict:
@@ -189,8 +190,34 @@ def pause_run(run_id: str, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+class BudgetIn(BaseModel):
+    capital: float | None = Field(default=None, gt=0)
+    risk_pct: float | None = Field(default=None, gt=0, le=10)
+    tolerance_pct: float | None = Field(default=None, ge=0, le=50)
+    hold_days: int | None = Field(default=None, ge=1, le=20)
+    target_r: float | None = Field(default=None, ge=1.0, le=10)
+
+
+@router.post("/runs/{run_id}/budget", dependencies=auth)
+def change_budget(run_id: str, body: BudgetIn, db: Session = Depends(get_db)):
+    """Edit the budget while the debate runs. Applied before the next agent turn (at once if paused)."""
+    r = db.get(Run, run_id)
+    if not r:
+        raise HTTPException(404, "Run not found")
+    if r.status in ("completed", "failed"):
+        raise HTTPException(409, "This debate has finished. Start a new debate with the new budget.")
+    change = {k: v for k, v in body.model_dump().items() if v is not None and v != (r.inputs or {}).get(k)}
+    if not change:
+        return {"ok": True, "applied": "nothing changed"}
+    db.add(BudgetChange(run_id=run_id, inputs=change))
+    db.add(RunEvent(run_id=run_id, type="budget_pending", payload={"changed": change}))
+    db.commit()
+    now = r.status == "paused" and services().runner.resume(run_id, {"action": "budget"})
+    return {"ok": True, "applied": "now" if now else "before the next turn", "changed": change}
+
+
 class ResumeIn(BaseModel):
-    action: str = Field(pattern="^(ask|continue)$")
+    action: str = Field(pattern="^(ask|continue|budget)$")
     question: str | None = Field(default=None, max_length=500)
 
 

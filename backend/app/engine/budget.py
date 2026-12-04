@@ -32,6 +32,7 @@ class FilterInputs:
     allow_futures: bool = False
     allow_stocks: bool = True  # buy the stock itself (delivery), long only
     allow_spreads: bool = True  # defined-risk vertical spreads (debit and credit)
+    target_r: float | None = None  # profit target as a multiple of the risk (None = settings.target_r)
 
     @property
     def budget(self) -> Budget:
@@ -133,7 +134,7 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
                     "iv": q.iv, "delta": q.delta, "theta": q.theta, "oi_lots": round(oi_lots, 1),
                     "volume_lots": round(vol_lots, 1), "spread_pct": round(q.spread_pct, 2),
                     "cost_per_lot": round(entry * c.lot_size, 2), "risk_per_lot": round((entry - stop) * c.lot_size, 2),
-                    "stop": round(stop, 2), "target": round(entry + s.target_r * (entry - stop), 2), **sz,
+                    "stop": round(stop, 2), "target": round(entry + (inp.target_r or s.target_r) * (entry - stop), 2), **sz,
                 })
             if s.enable_spreads and inp.allow_spreads:
                 spreads = build_spread_fits(chain, by_key, budget, s, today, res.rejects)

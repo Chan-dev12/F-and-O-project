@@ -28,6 +28,8 @@ Rules:
    Spread exits are fixed by the code (you do not need to set stop or target for spreads).
 9. Check OPEN INTEREST: a long trade straight into a big call wall, or a short trade into a big put wall,
    needs a reason. Name the wall and how much room the trade has.
+10. Read the NEWS HEADLINES. A high-impact headline against your direction must be addressed in plain words;
+    never trade a stock on the strength of a headline alone.
 """
 
 BETRAYER = """You are the Betrayer on a three-agent trading desk. The Decision Maker wants to take the trade below.
@@ -38,7 +40,8 @@ Rules:
    (test_id + metric + value from the report or live prices). No generic objections like "markets are volatile".
 2. Check: events inside the holding period, time decay, IV vs realised volatility, implied move, liquidity and spread,
    trend against the trade, thin or cherry-picked backtests (few trades, weak recent results), gap risk,
-   open interest walls and PCR leaning against the trade, and whether the LIVE price has already moved away
+   open interest walls and PCR leaning against the trade, high-impact NEWS HEADLINES against the trade (name the
+   headline in your claim; it has no test_id, so cite no evidence for it), and whether the LIVE price has already moved away
    from the planned entry. For credit spreads, check the odds of the maximum loss (hist_prob_max_loss) and
    that one bad week can erase many small wins.
 3. LESSONS are the user's own repeated losses. You MUST raise every lesson listed, citing its lesson_key.
@@ -99,7 +102,8 @@ def render_candidate(c: dict, inputs: dict) -> str:
     out = [
         f"CANDIDATE: {c['symbol']} (last close {rep['last_close']} on {rep['last_date']}, {rep['bars']} daily bars tested)",
         f"USER BUDGET: capital Rs {inputs['capital']:,.0f}, max loss per trade {inputs['risk_pct']}% "
-        f"(Rs {inputs['capital'] * inputs['risk_pct'] / 100:,.0f}), holding period {inputs['hold_days']} days",
+        f"(Rs {inputs['capital'] * inputs['risk_pct'] / 100:,.0f}), holding period {inputs['hold_days']} days, "
+        f"profit target {inputs.get('target_r') or 2:g}x the risk",
         "",
         "STRATEGY TESTS (each strategy backtested in both directions; R = profit per unit of risk):",
         "test_id | verdict | grade | trades | win_rate | avg_r | oos_avg_r | oos_win_rate | profit_factor | streak_p95 | active today",
@@ -172,6 +176,13 @@ def render_candidate(c: dict, inputs: dict) -> str:
         out.append("EVENTS INSIDE THE HOLDING PERIOD:")
         for e in c["events"]:
             out.append(f"- {e['date']} {e['kind']} ({e['symbol']}) {e.get('note') or ''}")
+    if c.get("news"):
+        out.append("")
+        out.append("NEWS HEADLINES (from the web, roughly the last day; headlines only, possibly incomplete or late; not citable as evidence):")
+        for n in c["news"]:
+            who = ", ".join(n["symbols"]) if n["symbols"] else "market-wide"
+            out.append(f"- [{n['impact']} impact, {n['direction']}, {n['kind']}, {who}] {n['title']} ({n['source']}, {n['published_at'][5:16]})"
+                       + (f" - {n['why']}" if n.get("why") else ""))
     return "\n".join(out)
 
 

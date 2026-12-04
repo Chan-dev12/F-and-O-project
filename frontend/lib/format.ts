@@ -57,3 +57,5 @@ export const compact = (v?: number | null) => {
 export const pnlClass = (v?: number | null) => (v === null || v === undefined || v === 0 ? "" : v > 0 ? "up" : "down");
 export const signedRupees = (v?: number | null) =>
   v === null || v === undefined ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : ""}₹${inr0.format(Math.abs(v))}`;
+/** +1 for trades that profit when the price rises; -1 for short futures and credit spreads (their price must fall). */
+export const strategySign = (s?: string | null) => (s === "SHORT_FUT" || s === "BULL_PUT_SPREAD" || s === "BEAR_CALL_SPREAD" ? -1 : 1);
