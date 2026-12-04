@@ -14,6 +14,7 @@ import time
 from datetime import datetime
 
 from .base import MarketData, now_ist
+from .broker import split_spread_key
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +64,15 @@ class LivePrices:
             wanted = keys or list(self._subs)
         if not wanted:
             return {}
-        fresh = self.md.ltp(wanted)
+        legs: list[str] = []
+        for k in wanted:  # a spread is priced from its two legs
+            sp = split_spread_key(k)
+            legs.extend(sp if sp else [k])
+        fresh = self.md.ltp(list(dict.fromkeys(legs)))
+        for k in wanted:
+            sp = split_spread_key(k)
+            if sp and sp[0] in fresh and sp[1] in fresh:
+                fresh[k] = round(fresh[sp[0]] - fresh[sp[1]], 2)
         ts = now_ist().isoformat(timespec="seconds")
         with self._lock:
             for k, v in fresh.items():

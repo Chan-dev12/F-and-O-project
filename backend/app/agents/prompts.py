@@ -20,7 +20,14 @@ Rules:
 4. Use LIVE PRICES for entry. Entry zone must contain the live price. For buys: stop < entry < target.
 5. Explain why this trade AND why now. Say what would prove you wrong (invalidation).
 6. win_probability must be honest: anchor it to the strategy's out-of-sample win rate and the option tests.
-7. Strategies: BUY_CE / BUY_PE for options, LONG_FUT / SHORT_FUT for futures, BUY_STOCK for cash stocks.
+7. Strategies: BUY_CE / BUY_PE for options, LONG_FUT / SHORT_FUT for futures, BUY_STOCK for cash stocks,
+   BULL_CALL_SPREAD / BEAR_PUT_SPREAD (debit spreads) and BULL_PUT_SPREAD / BEAR_CALL_SPREAD (credit spreads).
+8. Think like a risk manager first. When options are expensive (atm_iv_hv_ratio at or above the credit threshold),
+   prefer a credit spread in the setup's direction over buying an option; when they are cheap, a debit spread
+   or a plain option buy. For credit spreads, anchor win_probability to the spread's hist_prob_breakeven.
+   Spread exits are fixed by the code (you do not need to set stop or target for spreads).
+9. Check OPEN INTEREST: a long trade straight into a big call wall, or a short trade into a big put wall,
+   needs a reason. Name the wall and how much room the trade has.
 """
 
 BETRAYER = """You are the Betrayer on a three-agent trading desk. The Decision Maker wants to take the trade below.
@@ -31,7 +38,9 @@ Rules:
    (test_id + metric + value from the report or live prices). No generic objections like "markets are volatile".
 2. Check: events inside the holding period, time decay, IV vs realised volatility, implied move, liquidity and spread,
    trend against the trade, thin or cherry-picked backtests (few trades, weak recent results), gap risk,
-   and whether the LIVE price has already moved away from the planned entry.
+   open interest walls and PCR leaning against the trade, and whether the LIVE price has already moved away
+   from the planned entry. For credit spreads, check the odds of the maximum loss (hist_prob_max_loss) and
+   that one bad week can erase many small wins.
 3. LESSONS are the user's own repeated losses. You MUST raise every lesson listed, citing its lesson_key.
 4. Also look for problems the Decision Maker never mentioned.
 5. Finish with a pre-mortem: assume the trade hit its stop. What is the most likely reason?
@@ -123,6 +132,29 @@ def render_candidate(c: dict, inputs: dict) -> str:
                 f"target_move_pct={_fmt(t['target_move_pct'])}, hist_prob_target={_fmt(t['hist_prob_target'], 3)}, theta_burn_pct={_fmt(t['theta_burn_pct'])}, "
                 f"iv={_fmt(t['iv'])}, iv_hv_ratio={_fmt(t['iv_hv_ratio'], 3)}, delta={_fmt(t['delta'], 3)}, spread_pct={_fmt(t['spread_pct'])}, "
                 f"days_to_expiry={t['days_to_expiry']}, lots={t['lots']}, lot_size={t['lot_size']}, max_loss={_fmt(t['max_loss'], 0)}")
+    if opts.get("spreads"):
+        out.append("")
+        out.append(f"SPREAD TESTS (exits fixed by code; atm_iv_hv_ratio={_fmt(opts.get('atm_iv_hv_ratio'), 3)}, "
+                   f"credit spreads preferred={'yes' if opts.get('prefer_credit') else 'no'}):")
+        for t in opts["spreads"]:
+            legs = " / ".join(f"{l['side']} {l['strike']:g}{l['option_type']} @{_fmt(l['price'])}" for l in t["legs"])
+            out.append(
+                f"- {t['test_id']} ({t['contract']}; {t['strategy']}; {'credit' if t['credit'] else 'debit'}): legs {legs}; "
+                f"entry={_fmt(t['entry'])}, stop={_fmt(t['stop'])}, target={_fmt(t['target'])}, width={_fmt(t['width'])}, "
+                f"breakeven={_fmt(t['breakeven'])}, required_move_pct={_fmt(t['required_move_pct'])}, "
+                f"max_profit_per_lot={_fmt(t['max_profit_per_lot'], 0)}, max_loss_per_lot={_fmt(t['max_loss_per_lot'], 0)}, "
+                f"reward_risk={_fmt(t['reward_risk'])}, hist_prob_breakeven={_fmt(t['hist_prob_breakeven'], 3)}, "
+                f"hist_prob_max_profit={_fmt(t['hist_prob_max_profit'], 3)}, hist_prob_max_loss={_fmt(t['hist_prob_max_loss'], 3)}, "
+                f"hist_ev_expiry_per_lot={_fmt(t['hist_ev_expiry_per_lot'], 0)}, net_theta={_fmt(t['net_theta'])}, "
+                f"iv_hv_ratio={_fmt(t['iv_hv_ratio'], 3)}, days_to_expiry={t['days_to_expiry']}, lots={t['lots']}, max_loss={_fmt(t['max_loss'], 0)}")
+    if opts.get("oi"):
+        out.append("")
+        out.append("OPEN INTEREST (where option writers are positioned; context, not a forecast):")
+        for o in opts["oi"]:
+            out.append(f"- {o['test_id']}: pcr={_fmt(o['pcr'], 3)}, max_pain={_fmt(o['max_pain'])} ({_fmt(o['max_pain_dist_pct'])}% from spot), "
+                       f"call_wall={_fmt(o['call_wall'])} (+{_fmt(o['call_wall_dist_pct'])}%), put_wall={_fmt(o['put_wall'])} "
+                       f"(-{_fmt(o['put_wall_dist_pct'])}%), ce_oi_change={_fmt(o['ce_oi_change'], 0)}, pe_oi_change={_fmt(o['pe_oi_change'], 0)}, "
+                       f"bias_score={_fmt(o['bias_score'], 1)} ({o['bias']}), futures_buildup={o['futures_buildup']}")
     if opts["futures"]:
         out.append("")
         out.append("FUTURES / STOCK TESTS:")
@@ -156,6 +188,10 @@ def render_thesis(v: dict) -> str:
         f"Why now: {t.get('why_now')}",
         f"Invalidation: {t.get('invalidation')}",
     ]
+    if v.get("legs"):
+        lines.append("Spread legs: " + " / ".join(f"{l['side']} {l['trading_symbol']} @ {_fmt(l.get('live') or l['price'])}" for l in v["legs"])
+                     + f"; worst case Rs {_fmt(v.get('worst_case_loss'), 0)}, loss at stop Rs {_fmt(v.get('stop_loss_rs'), 0)}"
+                     + (f", historical probability of profit {_fmt(v.get('pop'), 3)}" if v.get("credit") else ""))
     if v.get("notes"):
         lines.append("Verifier notes: " + " / ".join(v["notes"]))
     return "\n".join(lines)

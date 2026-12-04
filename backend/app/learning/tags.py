@@ -12,6 +12,11 @@ PHRASES = {
     "strategy:LONG_FUT": "going long futures",
     "strategy:SHORT_FUT": "shorting futures",
     "strategy:BUY_STOCK": "buying stocks",
+    "strategy:BULL_CALL_SPREAD": "bull call spreads",
+    "strategy:BEAR_PUT_SPREAD": "bear put spreads",
+    "strategy:BULL_PUT_SPREAD": "selling put spreads",
+    "strategy:BEAR_CALL_SPREAD": "selling call spreads",
+    "oi:against": "when option open interest leaned against the trade",
     "event:results_next_day": "the day before results",
     "event:results_in_hold": "with results inside the holding period",
     "event:dividend_in_hold": "with a dividend date inside the holding period",
@@ -86,6 +91,17 @@ def trade_tags(verified: dict, candidate: dict, events: list[dict], when: dateti
             tags.append("iv:rich")
         d = opt.get("delta") or 0
         tags.append("delta:far_otm" if d < 0.3 else "delta:otm" if d < 0.45 else "delta:atm" if d <= 0.6 else "delta:itm")
+    sp = next((t for t in candidate["options"].get("spreads", []) if t["instrument_key"] == verified.get("instrument_key")), None)
+    if sp:
+        dte = sp["days_to_expiry"]
+        tags.append("dte:0-3" if dte <= 3 else "dte:4-7" if dte <= 7 else "dte:8-20" if dte <= 20 else "dte:21+")
+        if (sp.get("iv_hv_ratio") or 0) >= 1.3:
+            tags.append("iv:rich")
+    oi = next((o for o in candidate["options"].get("oi", []) if o.get("pcr") is not None), None)
+    if oi and verified.get("direction"):
+        lean = oi["bias_score"] if verified["direction"] == "long" else -oi["bias_score"]
+        if lean <= -1:
+            tags.append("oi:against")
     hold = verified.get("time_stop_days") or 3
     for e in events_in_window(events, candidate["symbol"], when.date(), hold):
         kind = e["kind"] if e["kind"] in ("results", "dividend", "rbi", "fed", "budget") else "other"

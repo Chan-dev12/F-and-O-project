@@ -14,3 +14,8 @@ langgraph-checkpoint-postgres>=3.0
 langchain>=1.0
 langchain-core>=1.0
 langchain-google-genai>=4.0
+# Angel One SmartAPI (your demat account: data, funds, positions, guarded orders)
+smartapi-python>=1.5.5
+pyotp>=2.9
+logzero>=1.7
+websocket-client>=1.8

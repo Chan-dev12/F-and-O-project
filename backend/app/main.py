@@ -9,6 +9,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import update
 
+from .api.account import router as account_router
+from .api.assistant import router as assistant_router
+from .api.orders import router as orders_router
 from .api.routes import router
 from .config import get_settings
 from .db import init_db, session_scope
@@ -43,6 +46,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(router)
+app.include_router(account_router)
+app.include_router(orders_router)
+app.include_router(assistant_router)
 
 
 @app.get("/")

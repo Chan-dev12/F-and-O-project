@@ -14,7 +14,10 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import pandas as pd
+
 from ..market.base import MarketData, now_ist
+from ..market.broker import split_spread_key, strategy_sign
 from ..models import Decision, utcnow
 from .report import aware
 from .tags import window_end
@@ -27,10 +30,19 @@ def replay(md: MarketData, d: Decision, allow_future: bool = False) -> dict | No
     end = window_end(start, d.time_stop_days or 3)
     if end > now_ist() and not allow_future:
         return None
-    bars = md.intraday_candles(d.instrument_key, start, end)
+    sp = split_spread_key(d.instrument_key or "")
+    if sp:  # a spread's bars are rebuilt from both legs (close-to-close; highs and lows don't combine)
+        a, b = md.intraday_candles(sp[0], start, end), md.intraday_candles(sp[1], start, end)
+        if a is None or b is None or len(a) == 0 or len(b) == 0:
+            return {"status": "unavailable"}
+        m = pd.merge(a[["ts", "close"]], b[["ts", "close"]], on="ts", suffixes=("_a", "_b"))
+        bars = pd.DataFrame({"ts": m["ts"], "close": m["close_a"] - m["close_b"]})
+        bars["high"] = bars["low"] = bars["close"]
+    else:
+        bars = md.intraday_candles(d.instrument_key, start, end)
     if bars is None or len(bars) == 0:
         return {"status": "unavailable"}
-    short = d.strategy == "SHORT_FUT"
+    short = strategy_sign(d.strategy) < 0
     entry, stop, target = d.entry, d.stop, d.target
     risk = abs(entry - stop) or 1e-9
     for _, b in bars.iterrows():

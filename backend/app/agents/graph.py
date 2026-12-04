@@ -66,9 +66,29 @@ class DebateState(TypedDict, total=False):
 
 
 class Services:
-    def __init__(self, settings: Settings, md: MarketData, live: LivePrices, brains: Brains):
-        self.s, self.md, self.live, self.brains = settings, md, live, brains
+    def __init__(self, settings: Settings, md: MarketData, live: LivePrices, brains: Brains, broker=None):
+        self.s, self.md, self.live, self.brains, self.broker = settings, md, live, brains, broker
         self.cache: dict[str, dict] = {}  # run_id -> {"candles": {...}, "chains": {...}}
+
+    def broker_state(self) -> dict | None:
+        """Live account numbers for the risk gate (None in paper mode or if the broker is unreachable)."""
+        if not (self.broker and getattr(self.broker, "live", False)):
+            return None
+        try:
+            return {"live": True, "funds": self.broker.funds().to_dict()}
+        except Exception as exc:
+            log.warning("broker funds unavailable: %s", exc)
+            return {"live": True, "funds": None, "error": str(exc)}
+
+    def buildup(self) -> dict[str, str]:
+        fn = getattr(self.md, "oi_buildup", None)
+        if not fn:
+            return {}
+        try:
+            return fn()
+        except Exception as exc:
+            log.info("OI build-up unavailable: %s", exc)
+            return {}
 
     # candles/chains are kept outside the checkpointed state; rebuilt on demand after a restart
     def candles(self, run_id: str, symbol: str, key: str) -> pd.DataFrame:
@@ -126,7 +146,7 @@ def build_graph(svc: Services, checkpointer):
         fi = FilterInputs(capital=inp["capital"], risk_pct=inp["risk_pct"], tolerance_pct=inp["tolerance_pct"],
                           hold_days=inp["hold_days"], allow_index_options=inp["allow_index_options"],
                           allow_stock_options=inp["allow_stock_options"], allow_futures=inp["allow_futures"],
-                          allow_stocks=inp["allow_stocks"])
+                          allow_stocks=inp["allow_stocks"], allow_spreads=inp.get("allow_spreads", True))
         symbols = inp["universe"]
         emit({"type": "stage", "stage": "data", "status": "start", "detail": f"Loading {len(symbols)} symbols"})
         contracts = svc.md.contracts(symbols)
@@ -166,6 +186,7 @@ def build_graph(svc: Services, checkpointer):
                 prepared.append((sym, key, candles, br))
         emit({"type": "stage", "stage": "filter", "status": "done", "detail": funnel})
         emit({"type": "stage", "stage": "tests", "status": "start", "detail": f"{len(prepared)} symbols have trades that fit"})
+        buildup = svc.buildup() if prepared else {}
         for sym, key, candles, br in prepared:
             atm_iv = None
             for chain in br.chains.values():
@@ -176,9 +197,9 @@ def build_graph(svc: Services, checkpointer):
                     break
             iv_hist = _log_iv(sym, atm_iv)
             rep = analyze_underlying(sym, candles, index_df, inp["hold_days"], emit, iv_hist, atm_iv)
-            opts = option_report(rep, br, candles, today, s, inp["hold_days"], emit)
+            opts = option_report(rep, br, candles, today, s, inp["hold_days"], emit, buildup.get(sym))
             score = candidate_score(rep, opts)
-            used = {t["instrument_key"] for t in opts["contracts"] + opts["futures"]}
+            used = {t["instrument_key"] for t in opts["contracts"] + opts["futures"] + opts["spreads"]}
             fits = [f for f in br.fits if f["instrument_key"] in used]
             cand = {"symbol": sym, "underlying_key": key, "spot": br.spot, "report": rep, "options": opts,
                     "fits": fits, "score": score, "events": _events_for(sym, inp["hold_days"]),
@@ -324,7 +345,7 @@ def build_graph(svc: Services, checkpointer):
         emit = _emit()
         with session_scope() as db:
             js = journal_state(db)
-        g = gate_check(state["verified"], state["inputs"], js, s)
+        g = gate_check(state["verified"], state["inputs"], js, s, svc.broker_state())
         emit({"type": "gate", "data": g})
         if not g["passed"]:
             failed = [r for r in g["rules"] if not r["ok"]]
@@ -395,7 +416,9 @@ def build_graph(svc: Services, checkpointer):
                   "reward_risk": v.get("reward_risk"), "expected_value": v.get("expected_value"),
                   "confidence": (verdict or {}).get("confidence"), "summary": (verdict or {}).get("summary") or "; ".join(v.get("notes") or []),
                   "top_risk": (verdict or {}).get("top_risk"), "wait_trigger": (verdict or {}).get("wait_trigger"),
-                  "time_stop_days": v.get("time_stop_days"), "unresolved_fatal": (verdict or {}).get("unresolved_fatal", 0)}
+                  "time_stop_days": v.get("time_stop_days"), "unresolved_fatal": (verdict or {}).get("unresolved_fatal", 0),
+                  "legs": v.get("legs"), "credit": v.get("credit"), "worst_case_loss": v.get("worst_case_loss"),
+                  "notes": v.get("notes") or []}
         emit({"type": "verdict", "data": result})
         return {"results": (state.get("results") or []) + [result]}
 

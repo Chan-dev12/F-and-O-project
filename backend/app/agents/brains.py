@@ -108,6 +108,33 @@ def offline_decision(cand: dict, inputs: dict) -> tuple[Thesis, str]:
     kind = "CE" if best["direction"] == "long" else "PE"
     opts = [t for t in cand["options"]["contracts"] if t["kind"] == kind]
     stock = [t for t in cand["options"]["futures"] if t["kind"] == "EQ"] if best["direction"] == "long" else []
+    spreads = [t for t in cand["options"].get("spreads", []) if t["direction"] == best["direction"]]
+    prefer_credit = cand["options"].get("prefer_credit")
+    credit = [t for t in spreads if t["credit"] and (t.get("hist_prob_breakeven") or 0) >= 0.6]
+    debit = [t for t in spreads if not t["credit"]]
+    pick = (credit[0] if prefer_credit and credit else None) or (None if opts else (debit[0] if debit else None))
+    if pick:
+        t = pick
+        pop = t.get("hist_prob_breakeven")
+        p = pop if t["credit"] and pop is not None else min(best["oos_win_rate"] + 0.05, 0.75)
+        ev_metric = ("hist_prob_breakeven", pop) if pop is not None else ("max_loss_per_lot", t["max_loss_per_lot"])
+        thesis = Thesis(
+            decision="PROPOSE", instrument_key=t["instrument_key"], strategy=t["strategy"], setup_id=best["test_id"],
+            entry_price=t["entry"], entry_zone_low=round(t["entry"] * 0.9, 2), entry_zone_high=round(t["entry"] * 1.1, 2),
+            time_stop_days=inputs["hold_days"],
+            why_this_trade=[f"{best['name']} ({best['direction']}) is active today with grade {best['grade']}",
+                            "options are expensive, so selling a defined-risk spread" if t["credit"]
+                            else "a debit spread cuts the cost and time decay of buying outright"],
+            why_now=f"The signal fired on the last close ({best['last_signal_date']}).",
+            invalidation=f"Price moves through the breakeven {t['breakeven']:g}.",
+            win_probability=round(min(p, 0.85), 3),
+            evidence=[Evidence(test_id=t["test_id"], metric=ev_metric[0], value=ev_metric[1] or 0),
+                      Evidence(test_id=best["test_id"], metric="oos_avg_r", value=best["oos_avg_r"]),
+                      Evidence(test_id=best["test_id"], metric="win_rate", value=best["win_rate"])])
+        text = (f"I propose a {t['strategy'].replace('_', ' ').lower()} on {t['contract']} at a net {t['entry']:.2f} "
+                f"({'credit' if t['credit'] else 'debit'}). The {best['name']} setup is active with grade {best['grade']}. "
+                f"Max loss is capped at Rs {t['max_loss_per_lot']:,.0f} per lot; breakeven {t['breakeven']:g}.")
+        return thesis, text
     if opts:
         t = opts[0]
         fit = next(f for f in cand["fits"] if f["instrument_key"] == t["instrument_key"])
@@ -159,6 +186,21 @@ def offline_betrayer(cand: dict, verified: dict, lessons: list[dict]) -> tuple[B
     if opt and (opt.get("iv_hv_ratio") or 0) > 1.3:
         add("major", "volatility", f"Options are expensive: IV is {opt['iv_hv_ratio']:.2f}x realised volatility.",
             [Evidence(test_id=opt["test_id"], metric="iv_hv_ratio", value=opt["iv_hv_ratio"])])
+    sp = next((t for t in cand["options"].get("spreads", []) if t["instrument_key"] == verified.get("instrument_key")), None)
+    if sp and sp["credit"] and (sp.get("hist_prob_max_loss") or 0) >= 0.15:
+        add("major", "volatility", f"The spread hit its maximum loss {sp['hist_prob_max_loss'] * 100:.0f}% of the time in history.",
+            [Evidence(test_id=sp["test_id"], metric="hist_prob_max_loss", value=sp["hist_prob_max_loss"])])
+    oi = next((o for o in cand["options"].get("oi", []) if o.get("pcr") is not None), None)
+    if oi and verified.get("direction"):
+        lean = oi["bias_score"] if verified["direction"] == "long" else -oi["bias_score"]
+        wall = oi.get("call_wall_dist_pct") if verified["direction"] == "long" else oi.get("put_wall_dist_pct")
+        if lean <= -1:
+            add("major", "open_interest", f"Option open interest leans {oi['bias']}: " + "; ".join(oi["reasons"][:2]) + ".",
+                [Evidence(test_id=oi["test_id"], metric="bias_score", value=oi["bias_score"])])
+        elif wall is not None and wall < 1.0:
+            metric = "call_wall_dist_pct" if verified["direction"] == "long" else "put_wall_dist_pct"
+            add("minor", "open_interest", f"A big open-interest wall sits only {wall:.1f}% away, in the trade's path.",
+                [Evidence(test_id=oi["test_id"], metric=metric, value=wall)])
     trend = rep["context"]["trend"]["label"]
     if (trend == "downtrend" and verified.get("direction") == "long") or (trend == "uptrend" and verified.get("direction") == "short"):
         add("major", "trend", f"The trade goes against the {trend}.")

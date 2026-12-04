@@ -6,3 +6,4 @@ __pycache__/
 *.db
 .venv/
 .pytest_cache/
+*.tsbuildinfo

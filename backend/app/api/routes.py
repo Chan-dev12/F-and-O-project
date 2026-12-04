@@ -20,6 +20,7 @@ from ..engine.setups import SETUP_INFO, TEST_INFO
 from ..learning import lessons as lessons_mod
 from ..learning import outcomes
 from ..learning import report as report_mod
+from ..learning.journal import close_trade_row
 from ..learning.tags import trade_tags
 from ..market.base import IST, add_trading_days, now_ist, today_ist
 from ..models import CalendarEvent, Decision, Lesson, Run, RunEvent, Trade, WeeklyReport, utcnow
@@ -43,6 +44,8 @@ def health():
     s = get_settings()
     svc = services()
     return {"ok": True, "data_mode": s.data_mode, "llm_mode": svc.brains.mode, "models": s.gemini_model_list,
+            "broker": svc.broker.name if svc.broker else "paper", "broker_live": bool(svc.broker and svc.broker.live),
+            "orders_enabled": s.orders_enabled, "telegram": s.telegram_configured,
             "gemini_keys": svc.brains.pool.status() if svc.brains.pool else [], "auth_required": bool(s.app_api_key),
             "database": "postgres" if s.is_postgres else "sqlite", "time": now_ist().isoformat(timespec="seconds"),
             "tape": TAPE.get(s.data_mode, [])}
@@ -52,6 +55,8 @@ TAPE = {
     "demo": [{"key": "DEMO_IDX|NIFTY", "name": "Nifty"}, {"key": "DEMO_IDX|BANKNIFTY", "name": "Bank Nifty"}],
     "upstox": [{"key": "NSE_INDEX|Nifty 50", "name": "Nifty"}, {"key": "NSE_INDEX|Nifty Bank", "name": "Bank Nifty"},
                {"key": "NSE_INDEX|India VIX", "name": "India VIX"}],
+    "angelone": [{"key": "NSE|99926000", "name": "Nifty"}, {"key": "NSE|99926009", "name": "Bank Nifty"},
+                 {"key": "NSE|99926037", "name": "Fin Nifty"}, {"key": "NSE|99926017", "name": "India VIX"}],
 }
 
 
@@ -61,10 +66,14 @@ def meta():
     return {
         "universe": s.universe_list,
         "defaults": {"capital": 100000, "risk_pct": 1.5, "tolerance_pct": 10, "hold_days": 3, "allow_index_options": True,
-                     "allow_stock_options": True, "allow_futures": False, "allow_stocks": True, "review_before_verdict": True},
+                     "allow_stock_options": True, "allow_futures": False, "allow_stocks": True, "allow_spreads": True,
+                     "review_before_verdict": True},
         "rules": {"daily_loss_limit_pct": s.daily_loss_limit_pct, "max_open_positions": s.max_open_positions,
                   "min_reward_risk": s.min_reward_risk, "option_stop_pct": s.option_stop_pct, "target_r": s.target_r,
-                  "max_consecutive_losses_per_day": s.max_consecutive_losses_per_day},
+                  "max_consecutive_losses_per_day": s.max_consecutive_losses_per_day,
+                  "max_portfolio_heat_pct": s.max_portfolio_heat_pct, "max_worst_case_pct": s.max_worst_case_pct,
+                  "avoid_first_minutes": s.avoid_first_minutes, "no_new_trades_after": s.no_new_trades_after,
+                  "credit_min_pop": s.credit_min_pop, "volatility_sizing": s.volatility_sizing},
         "strategy_info": SETUP_INFO,
         "test_info": TEST_INFO,
     }
@@ -81,6 +90,7 @@ class RunIn(BaseModel):
     allow_stock_options: bool = True
     allow_futures: bool = False
     allow_stocks: bool = True
+    allow_spreads: bool = True
     review_before_verdict: bool = True
     max_candidates: int = Field(default=3, ge=1, le=6)
 
@@ -318,20 +328,7 @@ def close_trade(trade_id: str, body: CloseIn, db: Session = Depends(get_db)):
         raise HTTPException(404, "Trade not found")
     if t.status == "closed":
         raise HTTPException(409, "Trade already closed")
-    qty = t.lots * t.lot_size
-    sign = -1 if t.strategy == "SHORT_FUT" else 1
-    if body.charges is None:
-        md = services().md
-        c1, _ = md.charges(t.instrument_key or "", qty, t.entry_price, "SELL" if sign < 0 else "BUY") if t.instrument_key else (0, True)
-        c2, _ = md.charges(t.instrument_key or "", qty, body.exit_price, "BUY" if sign < 0 else "SELL") if t.instrument_key else (0, True)
-        charges = round(c1 + c2, 2)
-    else:
-        charges = body.charges
-    gross = sign * (body.exit_price - t.entry_price) * qty
-    risk = abs(t.entry_price - (t.stop or t.entry_price * 0.7)) * qty
-    t.exit_price, t.exit_time, t.exit_reason, t.status = body.exit_price, utcnow(), body.exit_reason, "closed"
-    t.charges, t.pnl = charges, round(gross - charges, 2)
-    t.r_multiple = round(t.pnl / risk, 3) if risk else None
+    close_trade_row(db, t, body.exit_price, body.exit_reason, services().md, body.charges)
     db.commit()
     new = lessons_mod.mine(db, get_settings())
     return {"trade": _trade_dict(t), "active_lessons": len(new)}

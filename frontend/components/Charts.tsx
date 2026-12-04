@@ -29,19 +29,19 @@ export function EquityLine({ points }: { points: { at: string; r: number; cum_r:
            onMouseMove={move} onMouseLeave={() => setHover(null)} style={{ display: "block" }}>
         {ticks.map((t) => (
           <g key={t}>
-            <line x1={L} x2={W - R} y1={y(t)} y2={y(t)} stroke={t === 0 ? "#b9beb3" : "#e6e8e2"} strokeWidth={1} />
-            <text x={L - 8} y={y(t) + 4} textAnchor="end" fontSize="11" fill="#737c77">{t > 0 ? "+" : ""}{t}R</text>
+            <line x1={L} x2={W - R} y1={y(t)} y2={y(t)} style={{ stroke: t === 0 ? "var(--line-2)" : "var(--line)" }} strokeWidth={1} />
+            <text x={L - 8} y={y(t) + 4} textAnchor="end" fontSize="11" style={{ fill: "var(--text-3)" }}>{t > 0 ? "+" : ""}{t}R</text>
           </g>
         ))}
-        <path d={path} fill="none" stroke="#3a6ea5" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+        <path d={path} fill="none" style={{ stroke: "var(--brand)" }} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
         {hover !== null && (
           <>
-            <line x1={x(hover)} x2={x(hover)} y1={T} y2={H - B} stroke="#b9beb3" strokeDasharray="3 3" />
-            <circle cx={x(hover)} cy={y(points[hover].cum_r)} r={4.5} fill="#3a6ea5" stroke="#fbfbf8" strokeWidth={2} />
+            <line x1={x(hover)} x2={x(hover)} y1={T} y2={H - B} style={{ stroke: "var(--line-2)" }} strokeDasharray="3 3" />
+            <circle cx={x(hover)} cy={y(points[hover].cum_r)} r={4.5} style={{ fill: "var(--brand)", stroke: "var(--card)" }} strokeWidth={2} />
           </>
         )}
-        <text x={L} y={H - 8} fontSize="11" fill="#737c77">first trade</text>
-        <text x={W - R} y={H - 8} fontSize="11" fill="#737c77" textAnchor="end">latest</text>
+        <text x={L} y={H - 8} fontSize="11" style={{ fill: "var(--text-3)" }}>first trade</text>
+        <text x={W - R} y={H - 8} fontSize="11" style={{ fill: "var(--text-3)" }} textAnchor="end">latest</text>
       </svg>
       {h && hover !== null && (
         <div className="tooltip" style={{ left: `${(x(hover) / W) * 100}%`, top: 0, transform: "translateX(-50%)" }}>
@@ -65,12 +65,12 @@ export function RBars({ rows }: { rows: { label: string; value: number | null; n
         return (
           <div key={r.label} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}
                style={{ display: "grid", gridTemplateColumns: "minmax(140px, 1fr) 2fr 64px", gap: 12, alignItems: "center", padding: "5px 0",
-                        background: hover === i ? "#f4f5f1" : undefined }}>
+                        background: hover === i ? "var(--card-2)" : undefined }}>
             <span style={{ fontSize: 13.5 }}>{r.label} <span className="small">({r.n})</span></span>
             <span style={{ position: "relative", height: 14 }}>
-              <span style={{ position: "absolute", left: "50%", top: -3, bottom: -3, width: 1, background: "#b9beb3" }} />
+              <span style={{ position: "absolute", left: "50%", top: -3, bottom: -3, width: 1, background: "var(--line-2)" }} />
               <span style={{ position: "absolute", top: 0, height: 14, borderRadius: v >= 0 ? "0 4px 4px 0" : "4px 0 0 4px",
-                             left: v >= 0 ? "50%" : `${50 - w}%`, width: `${w}%`, background: v >= 0 ? "#3a6ea5" : "#b5532e" }} />
+                             left: v >= 0 ? "50%" : `${50 - w}%`, width: `${w}%`, background: v >= 0 ? "var(--gain)" : "var(--loss)" }} />
             </span>
             <span className={`num ${v > 0 ? "up" : v < 0 ? "down" : ""}`} style={{ textAlign: "right", fontSize: 13.5 }}>{rMult(r.value)}</span>
           </div>
@@ -91,16 +91,16 @@ export function Calibration({ buckets }: { buckets: { bucket: string; n: number;
       <svg viewBox={`0 0 ${S} ${S}`} width="100%" role="img" aria-label="Judge confidence against actual win rate">
         {[0, 0.5, 1].map((t) => (
           <g key={t}>
-            <line x1={sc(t)} x2={sc(t)} y1={P} y2={S - P} stroke="#e6e8e2" />
-            <line y1={S - sc(t)} y2={S - sc(t)} x1={P} x2={S - P} stroke="#e6e8e2" />
-            <text x={sc(t)} y={S - 10} fontSize="10" textAnchor="middle" fill="#737c77">{t * 100}%</text>
-            <text x={P - 6} y={S - sc(t) + 3} fontSize="10" textAnchor="end" fill="#737c77">{t * 100}%</text>
+            <line x1={sc(t)} x2={sc(t)} y1={P} y2={S - P} style={{ stroke: "var(--line)" }} />
+            <line y1={S - sc(t)} y2={S - sc(t)} x1={P} x2={S - P} style={{ stroke: "var(--line)" }} />
+            <text x={sc(t)} y={S - 10} fontSize="10" textAnchor="middle" style={{ fill: "var(--text-3)" }}>{t * 100}%</text>
+            <text x={P - 6} y={S - sc(t) + 3} fontSize="10" textAnchor="end" style={{ fill: "var(--text-3)" }}>{t * 100}%</text>
           </g>
         ))}
-        <line x1={sc(0)} y1={S - sc(0)} x2={sc(1)} y2={S - sc(1)} stroke="#b9beb3" strokeDasharray="4 4" />
+        <line x1={sc(0)} y1={S - sc(0)} x2={sc(1)} y2={S - sc(1)} style={{ stroke: "var(--line-2)" }} strokeDasharray="4 4" />
         {buckets.map((b, i) => (
-          <circle key={b.bucket} cx={sc(b.predicted)} cy={S - sc(b.actual)} r={Math.min(4 + b.n, 11)} fill="#a67c2e"
-                  stroke="#fbfbf8" strokeWidth={2} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)} />
+          <circle key={b.bucket} cx={sc(b.predicted)} cy={S - sc(b.actual)} r={Math.min(4 + b.n, 11)} style={{ fill: "var(--amber)", stroke: "var(--card)" }}
+                  strokeWidth={2} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)} />
         ))}
       </svg>
       {hover !== null && (

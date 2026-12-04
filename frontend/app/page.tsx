@@ -50,7 +50,7 @@ export default function Desk() {
     setErr("");
     if (!(Number(form.capital) > 0)) return setErr("Enter the capital you want to use.");
     if (!(Number(form.risk_pct) > 0 && Number(form.risk_pct) <= 10)) return setErr("Max loss per trade must be between 0.1% and 10%.");
-    if (!form.allow_index_options && !form.allow_stock_options && !form.allow_futures && !form.allow_stocks)
+    if (!form.allow_index_options && !form.allow_stock_options && !form.allow_futures && !form.allow_stocks && !form.allow_spreads)
       return setErr("Pick at least one kind of trade.");
     setBusy(true);
     try {
@@ -124,6 +124,7 @@ export default function Desk() {
                     ["allow_stock_options", "Stock options"],
                     ["allow_index_options", "Index options"],
                     ["allow_futures", "Futures"],
+                    ["allow_spreads", "Spreads (defined risk)"],
                   ].map(([k, l]) => (
                     <label className="check" key={k}>
                       <input type="checkbox" checked={!!form[k]} onChange={(e) => set(k, e.target.checked)} /> {l}
@@ -145,7 +146,9 @@ export default function Desk() {
               {meta && (
                 <p className="small" style={{ marginTop: 14 }}>
                   House rules: stop at {meta.rules.option_stop_pct}% of premium for options, target {meta.rules.target_r}× the risk,
-                  locked for the day after a {meta.rules.daily_loss_limit_pct}% loss or {meta.rules.max_consecutive_losses_per_day} losses in a row.
+                  locked for the day after a {meta.rules.daily_loss_limit_pct}% loss or {meta.rules.max_consecutive_losses_per_day} losses in a row,
+                  total open risk capped at {meta.rules.max_portfolio_heat_pct}% of capital, no new entries in the first {meta.rules.avoid_first_minutes} minutes
+                  or after {meta.rules.no_new_trades_after}.
                 </p>
               )}
             </>

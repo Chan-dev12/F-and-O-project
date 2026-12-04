@@ -1,0 +1,435 @@
+"""Angel One SmartAPI: market data AND your trading account, through the official smartapi-python SDK.
+
+Free for Angel One clients. Login uses your client code + MPIN + a TOTP code that this module
+generates from your TOTP secret, so no manual daily login is needed.
+
+Data used
+  instrument master  OpenAPIScripMaster.json (tokens, lot sizes, expiries; strikes are x100)
+  quotes             getMarketData FULL/LTP (up to 50 tokens per call)
+  candles            getCandleData (ONE_DAY up to ~2000 days per call, FIFTEEN_MINUTE ~200 days)
+  option Greeks      optionGreek (live contracts only; computed locally if missing)
+  OI build-up / PCR  oIBuildup, putCallRatio
+Account used
+  funds rmsLimit, positions position, holdings holding, margin getMarginApi, charges estimateCharges
+Orders (only after preview + typed confirmation, and only from your registered static IP)
+  placeOrder (LIMIT only), gttCreateRule (stop-loss)
+
+Instrument keys inside this app look like "NSE|2885" (exchange|token).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import tempfile
+import threading
+import time
+from datetime import date, datetime, timedelta
+
+import httpx
+import ijson
+import pandas as pd
+
+from ..config import Settings
+from ..engine.pricing import bs_greeks, implied_vol
+from .base import IST, ChainSnapshot, Contract, OptionQuote, now_ist, today_ist
+from .broker import BrokerHolding, BrokerPosition, Funds, OrderLeg, OrderResult
+
+log = logging.getLogger(__name__)
+
+# Index spot symbols in the instrument master (exch NSE, instrumenttype AMXIDX) and known tokens.
+INDEX_SPOT = {
+    "NIFTY": ("Nifty 50", "99926000"),
+    "BANKNIFTY": ("Nifty Bank", "99926009"),
+    "FINNIFTY": ("Nifty Fin Service", "99926037"),
+    "MIDCPNIFTY": ("NIFTY MID SELECT", "99926074"),
+    "INDIAVIX": ("India VIX", "99926017"),
+}
+RELOGIN_CODES = {"AG8001", "AG8002", "AG8003", "AB1010", "AB8050", "AB8051"}
+
+
+class AngelError(RuntimeError):
+    pass
+
+
+def _f(x, default: float = 0.0) -> float:
+    try:
+        return float(x) if x not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def split_key(key: str) -> tuple[str, str]:
+    exch, _, token = key.partition("|")
+    return exch, token
+
+
+class AngelOneClient:
+    name = "angelone"
+    live = True
+
+    def __init__(self, settings: Settings, sdk_factory=None):
+        if not settings.angel_configured:
+            raise AngelError("Set ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_MPIN and ANGEL_TOTP_SECRET")
+        self.s = settings
+        self._sdk_factory = sdk_factory  # tests inject a fake SmartConnect
+        self._api = None
+        self._login_day: date | None = None
+        self._lock = threading.RLock()
+        self._last_call = 0.0
+        self._min_gap = 1.0 / max(settings.angel_requests_per_second, 0.5)
+        self._master_day: date | None = None
+        self._contracts: dict[str, list[Contract]] = {}
+        self._tsym: dict[str, str] = {}  # instrument_key -> tradingsymbol
+        self._greeks_cache: dict[tuple, tuple[float, dict]] = {}
+
+    # ------------------------------------------------------------ session
+    def _new_sdk(self):
+        if self._sdk_factory:
+            return self._sdk_factory(self.s.angel_api_key)
+        from SmartApi import SmartConnect  # imported lazily: it calls out to the network on import
+
+        return SmartConnect(api_key=self.s.angel_api_key)
+
+    def _login(self) -> None:
+        import pyotp
+
+        api = self._new_sdk()
+        totp = pyotp.TOTP(self.s.angel_totp_secret.replace(" ", "")).now()
+        res = api.generateSession(self.s.angel_client_code, self.s.angel_mpin, totp)
+        if not res or not res.get("status"):
+            raise AngelError(f"Angel One login failed: {(res or {}).get('message', 'no response')}")
+        self._api, self._login_day = api, today_ist()
+        log.info("Angel One session started for %s", self.s.angel_client_code)
+
+    def _sdk(self):
+        with self._lock:
+            # sessions end overnight, so log in again each trading day
+            if self._api is None or self._login_day != today_ist():
+                self._login()
+            return self._api
+
+    def _call(self, method: str, *args, retry: bool = True):
+        with self._lock:
+            gap = time.monotonic() - self._last_call
+            if gap < self._min_gap:
+                time.sleep(self._min_gap - gap)
+            self._last_call = time.monotonic()
+            api = self._sdk()
+        try:
+            res = getattr(api, method)(*args)
+        except Exception as exc:  # network errors bubble up from requests
+            if retry:
+                time.sleep(1.0)
+                return self._call(method, *args, retry=False)
+            raise AngelError(f"{method} failed: {exc}") from exc
+        if isinstance(res, dict) and res.get("status") is False:
+            if retry and res.get("errorcode") in RELOGIN_CODES:
+                with self._lock:
+                    self._api = None
+                return self._call(method, *args, retry=False)
+            raise AngelError(f"{method}: {res.get('message')} ({res.get('errorcode')})")
+        return res
+
+    # --------------------------------------------------- instrument master
+    def _download_master(self) -> str:
+        folder = os.path.join(tempfile.gettempdir(), "fno_agent")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"angel-master-{today_ist().isoformat()}.json")
+        if os.path.exists(path) and os.path.getsize(path) > 1_000_000:
+            return path
+        with httpx.stream("GET", self.s.angel_instruments_url, timeout=180, follow_redirects=True) as r:
+            r.raise_for_status()
+            with open(path + ".part", "wb") as fh:
+                for chunk in r.iter_bytes(1 << 16):
+                    fh.write(chunk)
+        os.replace(path + ".part", path)
+        return path
+
+    def load_master(self, symbols: list[str], path: str | None = None) -> None:
+        wanted = {s.upper() for s in symbols} | {"INDIAVIX"}
+        path = path or self._download_master()
+        found: dict[str, list[Contract]] = {s: [] for s in wanted}
+        spot_keys: dict[str, str] = {}
+        index_names = {v[0].upper(): k for k, v in INDEX_SPOT.items()}
+        rows = []
+        with open(path, "rb") as fh:
+            for it in ijson.items(fh, "item"):
+                seg, name, itype = it.get("exch_seg"), str(it.get("name", "")).upper(), it.get("instrumenttype", "")
+                sym = str(it.get("symbol", ""))
+                if seg == "NSE" and itype == "AMXIDX" and sym.upper() in index_names:
+                    spot_keys[index_names[sym.upper()]] = f"NSE|{it['token']}"
+                    self._tsym[f"NSE|{it['token']}"] = sym
+                elif seg == "NSE" and sym.endswith("-EQ") and name in wanted:
+                    key = f"NSE|{it['token']}"
+                    spot_keys.setdefault(name, key)
+                    self._tsym[key] = sym
+                elif seg == "NFO" and name in wanted and itype in ("OPTSTK", "OPTIDX", "FUTSTK", "FUTIDX"):
+                    rows.append(it)
+        for k, (_, token) in INDEX_SPOT.items():  # fall back to well-known index tokens
+            spot_keys.setdefault(k, f"NSE|{token}")
+        for sym in wanted:
+            if sym in spot_keys and sym not in INDEX_SPOT:
+                found[sym].append(Contract(instrument_key=spot_keys[sym], trading_symbol=sym, underlying_symbol=sym,
+                                           underlying_key=spot_keys[sym], instrument_type="EQ",
+                                           expiry=date(2099, 12, 31), strike=None, lot_size=1))
+        for it in rows:
+            name = str(it["name"]).upper()
+            try:
+                expiry = datetime.strptime(str(it["expiry"]), "%d%b%Y").date()
+            except ValueError:
+                continue
+            itype = it["instrumenttype"]
+            sym = str(it["symbol"])
+            kind = "FUT" if itype.startswith("FUT") else ("CE" if sym.endswith("CE") else "PE")
+            key = f"NFO|{it['token']}"
+            self._tsym[key] = sym
+            found[name].append(Contract(
+                instrument_key=key, trading_symbol=sym, underlying_symbol=name,
+                underlying_key=spot_keys.get(name, ""), instrument_type=kind, expiry=expiry,
+                strike=_f(it.get("strike")) / 100 if kind != "FUT" else None,
+                lot_size=int(_f(it.get("lotsize"), 1)), is_index=itype.endswith("IDX")))
+        self._contracts.update(found)
+        self._master_day = today_ist()
+
+    def contracts(self, symbols: list[str]) -> dict[str, list[Contract]]:
+        wanted = [s.upper() for s in symbols]
+        if self._master_day != today_ist() or any(s not in self._contracts for s in wanted):
+            self.load_master(list(set(wanted) | set(self._contracts)))
+        return {s: self._contracts.get(s, []) for s in wanted}
+
+    def tradingsymbol(self, instrument_key: str) -> str:
+        return self._tsym.get(instrument_key, instrument_key)
+
+    def index_key(self, name: str) -> str:
+        return f"NSE|{INDEX_SPOT[name][1]}"
+
+    # --------------------------------------------------------------- quotes
+    def quotes(self, keys: list[str], mode: str = "FULL") -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        by_exch: dict[str, list[str]] = {}
+        for k in dict.fromkeys(keys):
+            if "|" in k:
+                e, t = split_key(k)
+                by_exch.setdefault(e, []).append(t)
+        for exch, tokens in by_exch.items():
+            for i in range(0, len(tokens), 50):
+                res = self._call("getMarketData", mode, {exch: tokens[i : i + 50]})
+                for row in ((res or {}).get("data") or {}).get("fetched") or []:
+                    out[f"{row.get('exchange', exch)}|{row.get('symbolToken')}"] = row
+        return out
+
+    def ltp(self, instrument_keys: list[str]) -> dict[str, float]:
+        rows = self.quotes(instrument_keys, mode="LTP")
+        return {k: _f(v.get("ltp")) for k, v in rows.items()}
+
+    # --------------------------------------------------------------- candles
+    def _candles(self, key: str, interval: str, start: datetime, end: datetime, max_days: int) -> pd.DataFrame:
+        exch, token = split_key(key)
+        frames, cursor = [], start
+        while cursor <= end:
+            chunk_end = min(cursor + timedelta(days=max_days), end)
+            res = self._call("getCandleData", {
+                "exchange": exch, "symboltoken": token, "interval": interval,
+                "fromdate": cursor.strftime("%Y-%m-%d %H:%M"), "todate": chunk_end.strftime("%Y-%m-%d %H:%M")})
+            data = (res or {}).get("data") or []
+            if data:
+                frames.append(pd.DataFrame([r[:6] for r in data], columns=["ts", "open", "high", "low", "close", "volume"]))
+            cursor = chunk_end + timedelta(minutes=1)
+        if not frames:
+            return pd.DataFrame(columns=["ts", "open", "high", "low", "close", "volume"])
+        df = pd.concat(frames, ignore_index=True)
+        df["ts"] = pd.to_datetime(df["ts"], utc=True).dt.tz_convert("Asia/Kolkata")
+        for c in ("open", "high", "low", "close", "volume"):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        return df.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
+
+    def daily_candles(self, instrument_key: str, years: int, symbol: str = "") -> pd.DataFrame:
+        end = now_ist().replace(tzinfo=None)
+        start = (end - timedelta(days=int(365.25 * min(years, 10)))).replace(hour=9, minute=15)
+        df = self._candles(instrument_key, "ONE_DAY", start, end, 1900)
+        if len(df) and now_ist().time() < datetime.strptime("15:30", "%H:%M").time():
+            df = df[df["ts"].dt.date < today_ist()].reset_index(drop=True)  # keep completed days only
+        return df
+
+    def intraday_candles(self, instrument_key: str, start: datetime, end: datetime) -> pd.DataFrame:
+        s = start.astimezone(IST).replace(tzinfo=None)
+        e = min(end, now_ist()).astimezone(IST).replace(tzinfo=None)
+        return self._candles(instrument_key, "FIFTEEN_MINUTE", s, e, 180)
+
+    # --------------------------------------------------------- option chain
+    def _greeks(self, symbol: str, expiry: date) -> dict[tuple, dict]:
+        cache_key = (symbol, expiry)
+        hit = self._greeks_cache.get(cache_key)
+        if hit and time.monotonic() - hit[0] < 60:
+            return hit[1]
+        out: dict[tuple, dict] = {}
+        try:
+            res = self._call("optionGreek", {"name": symbol, "expirydate": expiry.strftime("%d%b%Y").upper()}, retry=False)
+            for g in (res or {}).get("data") or []:
+                out[(round(_f(g.get("strikePrice")), 2), g.get("optionType"))] = g
+        except AngelError as exc:  # weekly expiries and closed markets often return "No Data"
+            log.info("optionGreek unavailable for %s %s: %s", symbol, expiry, exc)
+        self._greeks_cache[cache_key] = (time.monotonic(), out)
+        return out
+
+    def option_chain(self, symbol: str, underlying_key: str, expiry: date, strikes_each_side: int = 15) -> ChainSnapshot:
+        spot = self.ltp([underlying_key]).get(underlying_key, 0.0)
+        opts = [c for c in self.contracts([symbol])[symbol] if c.expiry == expiry and c.instrument_type in ("CE", "PE")]
+        strikes = sorted({c.strike for c in opts})
+        if spot and strikes:
+            atm_i = min(range(len(strikes)), key=lambda i: abs(strikes[i] - spot))
+            keep = set(strikes[max(atm_i - strikes_each_side, 0) : atm_i + strikes_each_side + 1])
+            opts = [c for c in opts if c.strike in keep]
+        quotes = self.quotes([c.instrument_key for c in opts], mode="FULL")
+        greeks = self._greeks(symbol, expiry)
+        t = max((datetime.combine(expiry, datetime.min.time(), IST) + timedelta(hours=15, minutes=30) - now_ist()).total_seconds()
+                / (365 * 86400), 1 / 365 / 24)
+        out: list[OptionQuote] = []
+        for c in opts:
+            q = quotes.get(c.instrument_key)
+            if not q:
+                continue
+            depth = q.get("depth") or {}
+            bid = _f(((depth.get("buy") or [{}])[0] or {}).get("price"))
+            ask = _f(((depth.get("sell") or [{}])[0] or {}).get("price"))
+            ltp = _f(q.get("ltp"))
+            g = greeks.get((round(c.strike, 2), c.instrument_type))
+            if g:
+                iv, delta, gamma, theta, vega = (_f(g.get("impliedVolatility")), _f(g.get("delta")), _f(g.get("gamma")),
+                                                 _f(g.get("theta")), _f(g.get("vega")))
+            else:  # compute from the option's own price
+                mid = (bid + ask) / 2 if bid > 0 and ask > 0 else ltp
+                sigma = implied_vol(mid, spot, c.strike, t, self.s.risk_free_rate, c.instrument_type) if spot and mid else None
+                gk = bs_greeks(spot, c.strike, t, self.s.risk_free_rate, sigma or 0.0, c.instrument_type) if sigma else {}
+                iv = round(sigma * 100, 2) if sigma else None
+                delta, gamma, theta, vega = gk.get("delta"), gk.get("gamma"), gk.get("theta"), gk.get("vega")
+            out.append(OptionQuote(
+                instrument_key=c.instrument_key, strike=c.strike, option_type=c.instrument_type, ltp=ltp, bid=bid, ask=ask,
+                oi=_f(q.get("opnInterest")), prev_oi=0.0, volume=_f(q.get("tradeVolume")), close=_f(q.get("close")),
+                iv=iv, delta=delta, gamma=gamma, theta=theta, vega=vega))
+        return ChainSnapshot(underlying=symbol, underlying_key=underlying_key, expiry=expiry, spot=spot, ts=now_ist(), quotes=out)
+
+    # ------------------------------------------------------ market breadth
+    def oi_buildup(self) -> dict[str, str]:
+        """Near-month futures OI build-up label per underlying (Long/Short build-up, covering, unwinding)."""
+        labels: dict[str, str] = {}
+        for datatype in ("Long Built Up", "Short Built Up", "Short Covering", "Long Unwinding"):
+            try:
+                res = self._call("oIBuildup", {"expirytype": "NEAR", "datatype": datatype}, retry=False)
+            except AngelError:
+                continue
+            for row in (res or {}).get("data") or []:
+                tsym = str(row.get("tradingSymbol", "")).upper()
+                m = re.match(r"^(.+?)\d{2}[A-Z]{3}\d{2}FUT$", tsym)  # e.g. RELIANCE30DEC25FUT -> RELIANCE
+                labels[m.group(1) if m else tsym] = datatype.lower().replace("built up", "build-up")
+        return labels
+
+    # ---------------------------------------------------- charges & margin
+    def charges(self, instrument_key: str, quantity: int, price: float, side: str) -> tuple[float, bool]:
+        exch, token = split_key(instrument_key)
+        try:
+            res = self._call("estimateCharges", {"orders": [{
+                "product_type": "DELIVERY" if exch == "NSE" else "CARRYFORWARD", "transaction_type": side.upper(),
+                "quantity": str(int(quantity)), "price": str(round(price, 2)), "exchange": exch,
+                "symbol_name": self.tradingsymbol(instrument_key), "token": token}]}, retry=False)
+            total = _f((((res or {}).get("data") or {}).get("summary") or {}).get("total_charges"), -1)
+            if total >= 0:
+                return total, False
+        except AngelError as exc:
+            log.info("charges estimate failed: %s", exc)
+        return self.s.charges_fixed_per_order + price * quantity * self.s.charges_pct_turnover / 100, True
+
+    def margin_for(self, legs: list[OrderLeg]) -> tuple[float, bool]:
+        positions = []
+        for leg in legs:
+            exch, token = split_key(leg.instrument_key)
+            positions.append({"exchange": exch, "qty": int(leg.quantity), "price": 0, "productType": leg.product,
+                              "token": token, "tradeType": leg.side})
+        try:
+            res = self._call("getMarginApi", {"positions": positions}, retry=False)
+            total = _f(((res or {}).get("data") or {}).get("totalMarginRequired"), -1)
+            if total >= 0:
+                return total, False
+        except AngelError as exc:
+            log.info("margin API failed: %s", exc)
+        return sum(l.price * l.quantity for l in legs if l.side == "BUY"), True
+
+    def futures_margin(self, instrument_key: str, quantity: int, price: float) -> tuple[float, bool]:
+        leg = OrderLeg(instrument_key, self.tradingsymbol(instrument_key), "NFO", "BUY", quantity, price, "CARRYFORWARD")
+        m, est = self.margin_for([leg])
+        if est:
+            return price * quantity * self.s.futures_margin_pct / 100, True
+        return m, False
+
+    # --------------------------------------------------------------- account
+    def funds(self) -> Funds:
+        d = (self._call("rmsLimit") or {}).get("data") or {}
+        return Funds(available_cash=_f(d.get("availablecash")), net=_f(d.get("net")),
+                     used_margin=_f(d.get("utiliseddebits")), m2m_realized=_f(d.get("m2mrealized")),
+                     m2m_unrealized=_f(d.get("m2munrealized")), source="angelone")
+
+    def positions(self) -> list[BrokerPosition]:
+        out = []
+        for p in (self._call("position") or {}).get("data") or []:
+            qty = int(_f(p.get("netqty")))
+            avg = _f(p.get("netprice")) or (_f(p.get("buyavgprice")) if qty > 0 else _f(p.get("sellavgprice")))
+            out.append(BrokerPosition(
+                instrument_key=f"{p.get('exchange')}|{p.get('symboltoken')}", tradingsymbol=p.get("tradingsymbol", ""),
+                exchange=p.get("exchange", ""), product=p.get("producttype", ""), net_qty=qty, avg_price=avg,
+                ltp=_f(p.get("ltp")), realized=_f(p.get("realised")), unrealized=_f(p.get("unrealised")),
+                lot_size=int(_f(p.get("lotsize"), 1)) or 1, instrument_type=p.get("instrumenttype", ""),
+                strike=_f(p.get("strikeprice")) or None, option_type=p.get("optiontype") or None,
+                expiry=p.get("expirydate") or None, underlying=p.get("symbolname", "")))
+        return out
+
+    def holdings(self) -> list[BrokerHolding]:
+        out = []
+        for h in (self._call("holding") or {}).get("data") or []:
+            out.append(BrokerHolding(tradingsymbol=h.get("tradingsymbol", ""), exchange=h.get("exchange", ""),
+                                     quantity=int(_f(h.get("quantity"))), avg_price=_f(h.get("averageprice")),
+                                     ltp=_f(h.get("ltp")), pnl=_f(h.get("profitandloss")),
+                                     instrument_key=f"{h.get('exchange')}|{h.get('symboltoken')}"))
+        return out
+
+    def order_book(self) -> list[dict]:
+        return list((self._call("orderBook") or {}).get("data") or [])
+
+    # ---------------------------------------------------------------- orders
+    def place_legs(self, legs: list[OrderLeg]) -> OrderResult:
+        """Places each leg as a LIMIT order (bought legs first so spreads get the hedge benefit)."""
+        result = OrderResult(ok=True)
+        for leg in sorted(legs, key=lambda l: 0 if l.side == "BUY" else 1):
+            exch, token = split_key(leg.instrument_key)
+            params = {"variety": "NORMAL", "tradingsymbol": self.tradingsymbol(leg.instrument_key), "symboltoken": token,
+                      "transactiontype": leg.side, "exchange": exch, "ordertype": "LIMIT", "producttype": leg.product,
+                      "duration": "DAY", "price": f"{leg.price:.2f}", "quantity": str(int(leg.quantity)),
+                      "squareoff": "0", "stoploss": "0"}
+            try:
+                res = self._call("placeOrderFullResponse", params, retry=False)
+                oid = ((res or {}).get("data") or {}).get("orderid")
+                result.raw.append(res)
+                if not oid:
+                    raise AngelError(f"no order id returned: {res}")
+                result.order_ids.append(str(oid))
+            except AngelError as exc:
+                result.ok = False
+                result.message = (f"Leg {leg.side} {leg.tradingsymbol} failed: {exc}. "
+                                  + ("Earlier legs WERE placed - check your Angel One order book now." if result.order_ids else ""))
+                return result
+        result.message = f"Placed {len(result.order_ids)} LIMIT order(s)."
+        return result
+
+    def create_stoploss_gtt(self, leg: OrderLeg, trigger: float, limit_price: float) -> str | None:
+        exch, token = split_key(leg.instrument_key)
+        params = {"tradingsymbol": self.tradingsymbol(leg.instrument_key), "symboltoken": token, "exchange": exch,
+                  "producttype": leg.product, "transactiontype": "SELL" if leg.side == "BUY" else "BUY",
+                  "price": f"{limit_price:.2f}", "qty": str(int(leg.quantity)), "disclosedqty": "0",
+                  "triggerprice": f"{trigger:.2f}", "timeperiod": "365"}
+        try:
+            api = self._sdk()
+            return str(api.gttCreateRule(params))
+        except Exception as exc:  # GTT is a best-effort extra; the trade manager still watches the stop
+            log.warning("GTT stop-loss failed: %s", exc)
+            return None

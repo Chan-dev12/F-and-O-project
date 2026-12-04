@@ -24,6 +24,10 @@ export function strategyLabel(s?: string | null) {
       LONG_FUT: "Long future",
       SHORT_FUT: "Short future",
       BUY_STOCK: "Buy stock",
+      BULL_CALL_SPREAD: "Bull call spread",
+      BEAR_PUT_SPREAD: "Bear put spread",
+      BULL_PUT_SPREAD: "Bull put spread (credit)",
+      BEAR_CALL_SPREAD: "Bear call spread (credit)",
     } as Record<string, string>
   )[s || ""] || s || "–";
 }
@@ -41,3 +45,15 @@ export function setupLabel(id?: string | null) {
   };
   return `${names[name] || name} (${dir})`;
 }
+
+export const compact = (v?: number | null) => {
+  if (v === null || v === undefined || Number.isNaN(v)) return "–";
+  const a = Math.abs(v);
+  const sign = v < 0 ? "−" : "";
+  if (a >= 1e7) return `${sign}₹${(a / 1e7).toFixed(2)} Cr`;
+  if (a >= 1e5) return `${sign}₹${(a / 1e5).toFixed(2)} L`;
+  return `${sign}₹${inr0.format(a)}`;
+};
+export const pnlClass = (v?: number | null) => (v === null || v === undefined || v === 0 ? "" : v > 0 ? "up" : "down");
+export const signedRupees = (v?: number | null) =>
+  v === null || v === undefined ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : ""}₹${inr0.format(Math.abs(v))}`;
