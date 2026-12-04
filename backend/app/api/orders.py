@@ -28,6 +28,8 @@ from ..market.broker import OrderLeg, split_spread_key
 from ..models import BrokerOrder, Decision, Run, Trade
 from ..notify import raise_alert
 from ..state import services
+from ..auth import current_user
+from ..models import User
 from .routes import auth
 
 router = APIRouter()
@@ -81,17 +83,18 @@ def _build_legs(d: Decision, lots: int, live: dict, broker, limit_price: float |
     return legs, notes
 
 
-@router.post("/orders/preview", dependencies=auth)
-def preview(body: PreviewIn, db: Session = Depends(get_db)):
+@router.post("/orders/preview")
+def preview(body: PreviewIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
     s, svc = get_settings(), services()
-    b = svc.broker
+    C = svc.ctx(user.id)
+    b = C.broker
     d = db.get(Decision, body.decision_id)
-    if not d or not d.instrument_key or (d.thesis or {}).get("status") != "PROPOSE":
+    if not d or d.user_id != user.id or not d.instrument_key or (d.thesis or {}).get("status") != "PROPOSE":
         raise HTTPException(404, "No tradable proposal with that id")
     v = d.thesis
     lots = body.lots or d.lots or 1
     keys = [d.instrument_key] + [l["instrument_key"] for l in v.get("legs") or []]
-    live = svc.live.snapshot(keys)
+    live = C.live.snapshot(keys)
     legs, notes = _build_legs(d, lots, live, b, body.limit_price)
     checks = []
 
@@ -99,8 +102,8 @@ def preview(body: PreviewIn, db: Session = Depends(get_db)):
         checks.append({"check": name, "ok": bool(ok), "detail": detail, "blocking": blocking})
 
     if b.live:
-        chk("Real orders switched on", s.orders_enabled, "ORDERS_ENABLED=true" if s.orders_enabled
-            else "Set ORDERS_ENABLED=true on the server to allow real orders")
+        chk("Real orders switched on", C.orders_enabled, "Real orders are on for your account" if C.orders_enabled
+            else "Real orders need ORDERS_ENABLED=true on the server AND 'Allow real orders' in My settings")
         chk("Static IP", True, "Angel One only accepts API orders from the static IP registered in your SmartAPI app", False)
     else:
         chk("Paper mode", True, "No Angel One account connected: this records a paper order only", False)
@@ -124,7 +127,7 @@ def preview(body: PreviewIn, db: Session = Depends(get_db)):
     v_now = {**v, "lots": lots, "max_loss": (d.max_loss or 0) / max(d.lots or 1, 1) * lots, "capital_used": value,
              "worst_case_loss": (v.get("worst_case_loss") or 0) / max(d.lots or 1, 1) * lots or None,
              "underlying": d.underlying}
-    gate = gate_check(v_now, inputs, journal_state(db), s, {"live": True, "funds": b.funds().to_dict()} if b.live else None)
+    gate = gate_check(v_now, inputs, journal_state(db, user.id), s, {"live": True, "funds": b.funds().to_dict()} if b.live else None)
     for r in gate["rules"]:
         chk(f"Risk gate: {r['rule']}", r["ok"], r["detail"])
     px = (live.get(d.instrument_key) or {}).get("ltp")
@@ -132,7 +135,7 @@ def preview(body: PreviewIn, db: Session = Depends(get_db)):
     if px is not None and lo and hi:
         chk("Live price in the entry zone", lo <= px <= hi, f"live {px:.2f}, zone {lo:.2f}-{hi:.2f}", blocking=False)
     sess = market_session()
-    if s.data_mode != "demo":
+    if C.data_mode != "demo":
         chk("Market open", sess["open"], "NSE is open" if sess["open"] else "Market closed: the order would be rejected",
             blocking=b.live)
     gtt = None
@@ -147,7 +150,7 @@ def preview(body: PreviewIn, db: Session = Depends(get_db)):
     for k in [k for k, p in _PREVIEWS.items() if now - p["at"] > PREVIEW_TTL]:
         _PREVIEWS.pop(k, None)
     blocking = any(not c["ok"] and c["blocking"] for c in checks)
-    _PREVIEWS[token] = {"at": now, "decision_id": d.id, "legs": legs, "gtt": gtt, "lots": lots, "blocking": blocking,
+    _PREVIEWS[token] = {"at": now, "user_id": user.id, "decision_id": d.id, "legs": legs, "gtt": gtt, "lots": lots, "blocking": blocking,
                         "entry": px if px is not None else d.entry}
     return {"token": token, "expires_in": PREVIEW_TTL, "broker": b.name, "live": b.live, "decision": d.decision,
             "contract": d.contract, "strategy": d.strategy, "lots": lots, "lot_size": d.lot_size,
@@ -155,11 +158,14 @@ def preview(body: PreviewIn, db: Session = Depends(get_db)):
             "gtt": gtt, "checks": checks, "blocking": blocking, "notes": notes, "confirm_phrase": s.order_confirm_phrase}
 
 
-@router.post("/orders/place", dependencies=auth)
-def place(body: PlaceIn, db: Session = Depends(get_db)):
+@router.post("/orders/place")
+def place(body: PlaceIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
     s, svc = get_settings(), services()
-    b = svc.broker
+    C = svc.ctx(user.id)
+    b = C.broker
     p = _PREVIEWS.pop(body.token, None)
+    if p and p.get("user_id") != user.id:
+        p = None  # a preview belongs to the person who opened it
     if not p or time.monotonic() - p["at"] > PREVIEW_TTL:
         raise HTTPException(410, "This preview expired. Open the order ticket again for fresh prices and checks.")
     if body.confirm.strip().upper() != s.order_confirm_phrase.strip().upper():
@@ -167,8 +173,8 @@ def place(body: PlaceIn, db: Session = Depends(get_db)):
         raise HTTPException(400, f'Type "{s.order_confirm_phrase}" exactly to confirm.')
     if p["blocking"]:
         raise HTTPException(409, "A blocking check failed in the preview. Fix it and preview again.")
-    if b.live and not s.orders_enabled:
-        raise HTTPException(403, "Real orders are switched off (ORDERS_ENABLED=false).")
+    if b.live and not C.orders_enabled:
+        raise HTTPException(403, "Real orders are switched off for your account.")
     d = db.get(Decision, p["decision_id"])
     legs: list[OrderLeg] = p["legs"]
     res = b.place_legs(legs)
@@ -181,7 +187,7 @@ def place(body: PlaceIn, db: Session = Depends(get_db)):
     trade = None
     if res.ok and d:
         entry = p["entry"] if len(legs) > 1 else legs[0].price
-        trade = Trade(decision_id=d.id, underlying=d.underlying, instrument_key=d.instrument_key, contract=d.contract or "",
+        trade = Trade(user_id=user.id, decision_id=d.id, underlying=d.underlying, instrument_key=d.instrument_key, contract=d.contract or "",
                       strategy=d.strategy or "", setup_id=d.setup_id, mode="real" if b.live else "paper",
                       entry_price=float(entry or d.entry or 0), lots=p["lots"], lot_size=d.lot_size or 1, stop=d.stop,
                       target=d.target, time_stop_date=add_trading_days(today_ist(), d.time_stop_days or 3),
@@ -190,15 +196,16 @@ def place(body: PlaceIn, db: Session = Depends(get_db)):
                       notes=f"Order ids: {', '.join(res.order_ids)}")
         db.add(trade)
         db.flush()
-        svc.live.subscribe([d.instrument_key])
-    row = BrokerOrder(decision_id=p["decision_id"], trade_id=trade.id if trade else None, broker=b.name, paper=not b.live,
+        C.live.subscribe([d.instrument_key])
+    row = BrokerOrder(user_id=user.id, decision_id=p["decision_id"], trade_id=trade.id if trade else None, broker=b.name, paper=not b.live,
                       status="placed" if res.ok else "failed", legs=[vars(l) for l in legs], order_ids=res.order_ids,
                       gtt_ids=res.gtt_ids, message=res.message, raw=[str(x)[:500] for x in res.raw])
     db.add(row)
     db.flush()
     raise_alert(db, svc.telegram, f"order:{row.id}", "order",
                 f"{'Order placed' if res.ok else 'Order FAILED'}: {d.contract if d else ''}", res.message,
-                "good" if res.ok else "danger", trade_id=trade.id if trade else None, decision_id=p["decision_id"])
+                "good" if res.ok else "danger", trade_id=trade.id if trade else None, decision_id=p["decision_id"],
+                user_id=user.id, chat_id=C.telegram_chat_id)
     db.commit()
     return {"ok": res.ok, "message": res.message, "order_ids": res.order_ids, "gtt_ids": res.gtt_ids,
             "paper": not b.live, "trade_id": trade.id if trade else None, "order_row": row.id}

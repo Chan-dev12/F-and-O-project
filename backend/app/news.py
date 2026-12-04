@@ -222,8 +222,8 @@ def _calendar_kind(kind: str, title: str) -> str:
 
 
 class NewsService:
-    def __init__(self, settings: Settings, pool=None, telegram=None, http_get=None):
-        self.s, self.pool, self.tg = settings, pool, telegram
+    def __init__(self, settings: Settings, pool=None, telegram=None, http_get=None, contexts=None):
+        self.s, self.pool, self.tg, self.contexts = settings, pool, telegram, contexts
         self._get = http_get or self._http_get
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -258,6 +258,9 @@ class NewsService:
         with session_scope() as db:
             open_trades = db.scalars(select(Trade).where(Trade.status == "open")).all()
             held = sorted({t.underlying.upper() for t in open_trades})
+            held_by: dict[str | None, set[str]] = {}
+            for t in open_trades:
+                held_by.setdefault(t.user_id, set()).add(t.underlying.upper())
             universe = list(dict.fromkeys([*universe, *held]))
         fetched, errors, seen = [], [], set()
         for region, q in self.queries(held):
@@ -291,7 +294,7 @@ class NewsService:
             db.flush()
             for row in rows:
                 added_events += self._to_calendar(db, row)
-            alerts = self._alerts(db, rows, held)
+            alerts = sum(self._alerts(db, rows, sorted(syms), uid) for uid, syms in held_by.items())
             db.execute(delete(NewsItem).where(NewsItem.published_at < datetime.now(timezone.utc) - timedelta(days=14)))
         self.last_refresh = now_ist().isoformat(timespec="seconds")
         self.last_error = "; ".join(errors[:3]) if errors else None
@@ -312,11 +315,12 @@ class NewsService:
                 n += 1
         return n
 
-    def _alerts(self, db, rows: list[NewsItem], held: list[str]) -> int:
+    def _alerts(self, db, rows: list[NewsItem], held: list[str], user_id: str | None = None) -> int:
         if not held:
             return 0
         from .notify import raise_alert
 
+        chat = self.contexts.get(user_id).telegram_chat_id if self.contexts else None
         n = 0
         for row in rows:
             if row.impact != "high":
@@ -326,7 +330,8 @@ class NewsService:
                 continue
             who = ", ".join(touched) if touched else "the whole market (you hold " + ", ".join(held) + ")"
             a = raise_alert(db, self.tg, f"news:{row.key}", "news", f"News: {row.title[:140]}",
-                            f"High impact, {row.direction}. Touches {who}. {row.why} ({row.source})".strip(), "warn")
+                            f"High impact, {row.direction}. Touches {who}. {row.why} ({row.source})".strip(), "warn",
+                            user_id=user_id, chat_id=chat)
             n += 1 if a else 0
         return n
 

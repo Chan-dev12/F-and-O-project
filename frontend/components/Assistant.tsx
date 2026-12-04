@@ -2,7 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { API_URL, getKey } from "@/lib/api";
+import { API_URL, authHeaders } from "@/lib/api";
 import { useDesk } from "./Shell";
 import { Chat, Close, Send, Spark } from "./Icons";
 
@@ -63,12 +63,12 @@ export default function Assistant() {
     try {
       const res = await fetch(`${API_URL}/assistant/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-App-Key": getKey(), Accept: "text/event-stream" },
+        headers: { "Content-Type": "application/json", ...authHeaders(), Accept: "text/event-stream" },
         body: JSON.stringify({ messages: history.slice(-12).map(({ role, content }) => ({ role, content: content.slice(0, 2000) })),
                                page: path, run_id: runId }),
         signal: ctrl.signal,
       });
-      if (!res.ok || !res.body) throw new Error(res.status === 401 ? "The app key is missing or wrong (Settings)." : `Error ${res.status}`);
+      if (!res.ok || !res.body) throw new Error(res.status === 401 ? "Please log in again." : `Error ${res.status}`);
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       let buf = "";

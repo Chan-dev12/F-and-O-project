@@ -211,6 +211,12 @@ def offline_betrayer(cand: dict, verified: dict, lessons: list[dict]) -> tuple[B
         if n["direction"] in ("mixed", "unclear") and not n["symbols"]:
             add("minor", "event", f"Market-moving news today with an unclear direction: \"{n['title'][:140]}\".", [])
             break
+    g = cand.get("gift")
+    if g and verified.get("direction") and abs(g["implied_gap_pct"]) >= 0.7:
+        against = (g["implied_gap_pct"] < 0) == (verified["direction"] == "long")
+        if against:
+            add("major", "event", f"GIFT Nifty points to a {'gap down' if g['implied_gap_pct'] < 0 else 'gap up'} of about "
+                f"{abs(g['implied_gap_pct']):.1f}% at the open, against this trade.", [])
     trend = rep["context"]["trend"]["label"]
     if (trend == "downtrend" and verified.get("direction") == "long") or (trend == "uptrend" and verified.get("direction") == "short"):
         add("major", "trend", f"The trade goes against the {trend}.")

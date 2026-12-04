@@ -58,8 +58,9 @@ def replay(md: MarketData, d: Decision, allow_future: bool = False) -> dict | No
     return {"status": "evaluated", "r": round(r, 3), "exit": round(last, 2), "reason": "time", "at": str(bars["ts"].iloc[-1])}
 
 
-def evaluate_pending(db: Session, md: MarketData, allow_future: bool = False, limit: int = 200) -> int:
-    rows = db.scalars(select(Decision).where(Decision.outcome_status == "pending").limit(limit)).all()
+def evaluate_pending(db: Session, md: MarketData, allow_future: bool = False, limit: int = 200,
+                     user_id: str | None = None) -> int:
+    rows = db.scalars(select(Decision).where(Decision.outcome_status == "pending", Decision.user_id == user_id).limit(limit)).all()
     done = 0
     for d in rows:
         if not (d.instrument_key and d.entry and d.stop and d.target):

@@ -33,8 +33,8 @@ log = logging.getLogger(__name__)
 
 
 class TradeManager:
-    def __init__(self, settings: Settings, md, live, broker, telegram: Telegram):
-        self.s, self.md, self.live, self.broker, self.tg = settings, md, live, broker, telegram
+    def __init__(self, settings: Settings, contexts, telegram: Telegram):
+        self.s, self.contexts, self.tg = settings, contexts, telegram
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.last_tick: str | None = None
@@ -59,57 +59,71 @@ class TradeManager:
                 log.warning("trade manager tick failed: %s", exc)
 
     # ------------------------------------------------------------------
-    def tick(self) -> list[dict]:
+    def tick(self, user_id: str | None = "*") -> list[dict]:
+        """Checks every user's open trades and WAIT calls ("*"), or one user's."""
         made: list[dict] = []
         with session_scope() as db:
-            trades = db.scalars(select(Trade).where(Trade.status == "open")).all()
+            q_t = select(Trade).where(Trade.status == "open")
             since = utcnow() - timedelta(days=2)
-            waits = db.scalars(select(Decision).where(Decision.decision == "WAIT", Decision.created_at >= since)).all()
-            keys = [t.instrument_key for t in trades if t.instrument_key] + [d.instrument_key for d in waits if d.instrument_key]
-            prices = self.live.snapshot(list(dict.fromkeys(keys))) if keys else {}
-            for t in trades:
-                px = (prices.get(t.instrument_key or "") or {}).get("ltp")
-                if px is not None:
-                    made += self._check_trade(db, t, float(px))
-            for d in waits:
-                px = (prices.get(d.instrument_key or "") or {}).get("ltp")
-                th = (d.thesis or {}).get("thesis") or {}
-                lo, hi = th.get("entry_zone_low"), th.get("entry_zone_high")
-                if px is not None and lo and hi and lo <= px <= hi:
-                    a = raise_alert(db, self.tg, f"wait:{d.id}", "wait", f"{d.contract}: back in the entry zone",
-                                    f"Live {px:.2f} is inside {lo:.2f}-{hi:.2f}. The Judge said WAIT; re-run the debate "
-                                    f"before acting.", "info", decision_id=d.id)
-                    if a:
-                        made.append({"kind": "wait", "decision_id": d.id})
-            made += self._check_day_loss(db)
-            if any(m["kind"] in ("stop", "target", "time") for m in made):
-                from .learning import lessons as lessons_mod
+            q_w = select(Decision).where(Decision.decision == "WAIT", Decision.created_at >= since)
+            if user_id != "*":
+                q_t, q_w = q_t.where(Trade.user_id == user_id), q_w.where(Decision.user_id == user_id)
+            trades, waits = db.scalars(q_t).all(), db.scalars(q_w).all()
+            owners = sorted({t.user_id or "" for t in trades} | {d.user_id or "" for d in waits})
+            if user_id != "*":
+                owners = sorted(set(owners) | {user_id or ""})
+            for uid in owners:
+                C = self.contexts.get(uid or None)
+                mine_t = [t for t in trades if (t.user_id or "") == uid]
+                mine_w = [d for d in waits if (d.user_id or "") == uid]
+                keys = [t.instrument_key for t in mine_t if t.instrument_key] + [d.instrument_key for d in mine_w if d.instrument_key]
+                prices = C.live.snapshot(list(dict.fromkeys(keys))) if keys else {}
+                got: list[dict] = []
+                for t in mine_t:
+                    px = (prices.get(t.instrument_key or "") or {}).get("ltp")
+                    if px is not None:
+                        got += self._check_trade(db, t, float(px), C)
+                for d in mine_w:
+                    px = (prices.get(d.instrument_key or "") or {}).get("ltp")
+                    th = (d.thesis or {}).get("thesis") or {}
+                    lo, hi = th.get("entry_zone_low"), th.get("entry_zone_high")
+                    if px is not None and lo and hi and lo <= px <= hi:
+                        a = raise_alert(db, self.tg, f"wait:{d.id}", "wait", f"{d.contract}: back in the entry zone",
+                                        f"Live {px:.2f} is inside {lo:.2f}-{hi:.2f}. The Judge said WAIT; re-run the debate "
+                                        f"before acting.", "info", decision_id=d.id, user_id=uid or None, chat_id=C.telegram_chat_id)
+                        if a:
+                            got.append({"kind": "wait", "decision_id": d.id})
+                got += self._check_day_loss(db, uid or None, C)
+                if any(m["kind"] in ("stop", "target", "time") for m in got):
+                    from .learning import lessons as lessons_mod
 
-                db.flush()
-                lessons_mod.mine(db, self.s)
+                    db.flush()
+                    lessons_mod.mine(db, self.s, uid or None)
+                made += got
         self.last_tick = now_ist().isoformat(timespec="seconds")
         return made
 
-    def _check_trade(self, db, t: Trade, px: float) -> list[dict]:
+    def _check_trade(self, db, t: Trade, px: float, C) -> list[dict]:
         sign = strategy_sign(t.strategy)
         paper = t.mode == "paper"
         name = t.contract
         out = []
 
         def alert(kind, title, msg, level):
-            a = raise_alert(db, self.tg, f"{kind}:{t.id}", kind, title, msg, level, trade_id=t.id, decision_id=t.decision_id)
+            a = raise_alert(db, self.tg, f"{kind}:{t.id}", kind, title, msg, level, trade_id=t.id, decision_id=t.decision_id,
+                            user_id=t.user_id, chat_id=C.telegram_chat_id)
             if a:
                 out.append({"kind": kind, "trade_id": t.id})
 
         if t.stop is not None and sign * (px - t.stop) <= 0:
             if paper:
-                close_trade_row(db, t, px, "stop", self.md)
+                close_trade_row(db, t, px, "stop", C.md)
             alert("stop", f"{name} hit its stop", f"Live {px:.2f} vs stop {t.stop:.2f}. "
                   + ("Paper trade closed." if paper else "Exit in your Angel One app as planned."), "danger")
             return out
         if t.target is not None and sign * (px - t.target) >= 0:
             if paper:
-                close_trade_row(db, t, px, "target", self.md)
+                close_trade_row(db, t, px, "target", C.md)
             alert("target", f"{name} reached its target", f"Live {px:.2f} vs target {t.target:.2f}. "
                   + ("Paper trade closed." if paper else "Book the profit or trail the stop."), "good")
             return out
@@ -121,16 +135,16 @@ class TradeManager:
                   f"({t.entry_price:.2f})" + (" - done for this paper trade." if paper else "."), "good")
         if t.time_stop_date and today_ist() >= t.time_stop_date:
             if paper:
-                close_trade_row(db, t, px, "time", self.md)
+                close_trade_row(db, t, px, "time", C.md)
             alert("time", f"{name}: time stop reached", f"The planned holding period ended. Live {px:.2f}. "
                   + ("Paper trade closed." if paper else "Exit as planned unless a new debate says otherwise."), "warn")
         return out
 
-    def _check_day_loss(self, db) -> list[dict]:
-        if not (self.broker and getattr(self.broker, "live", False)):
+    def _check_day_loss(self, db, user_id: str | None, C) -> list[dict]:
+        if not (C.broker and getattr(C.broker, "live", False)):
             return []
         try:
-            f = self.broker.funds()
+            f = C.broker.funds()
         except Exception:
             return []
         mtm = f.m2m_realized + f.m2m_unrealized
@@ -139,6 +153,7 @@ class TradeManager:
         if limit and -mtm >= limit:
             a = raise_alert(db, self.tg, f"dayloss:{today_ist().isoformat()}", "dayloss", "Daily loss limit reached",
                             f"Angel One shows Rs {mtm:,.0f} today (limit -Rs {limit:,.0f}). The risk gate blocks new trades "
-                            f"for the rest of the day. Step away from the screen.", "danger")
+                            f"for the rest of the day. Step away from the screen.", "danger", user_id=user_id,
+                            chat_id=C.telegram_chat_id)
             return [{"kind": "dayloss"}] if a else []
         return []

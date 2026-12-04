@@ -1,4 +1,4 @@
-"""HTTP API. Every route except /health needs the X-App-Key header (when APP_API_KEY is set)."""
+"""HTTP API. Every route except /health and /auth/* needs a login (Bearer token); data is per user."""
 
 from __future__ import annotations
 
@@ -23,19 +23,21 @@ from ..learning import report as report_mod
 from ..learning.journal import close_trade_row
 from ..learning.tags import trade_tags
 from ..market.base import IST, add_trading_days, now_ist, today_ist
-from ..models import BudgetChange, CalendarEvent, Decision, Lesson, Run, RunEvent, Trade, WeeklyReport, utcnow
+from ..auth import current_user
+from ..models import BudgetChange, CalendarEvent, Decision, Lesson, Run, RunEvent, Trade, User, WeeklyReport, utcnow
 from ..state import services
 
 router = APIRouter()
 
 
-def require_key(x_app_key: str = Header(default=""), key: str = Query(default="")) -> None:
-    expected = get_settings().app_api_key
-    if expected and not secrets.compare_digest((x_app_key or key).encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="Wrong or missing app key")
+auth = [Depends(current_user)]
 
 
-auth = [Depends(require_key)]
+def own_run(db: Session, run_id: str, user: User) -> Run:
+    r = db.get(Run, run_id)
+    if not r or (r.user_id != user.id and not user.is_admin):
+        raise HTTPException(404, "Run not found")
+    return r
 
 
 # ------------------------------------------------------------------ health / meta
@@ -46,7 +48,7 @@ def health():
     return {"ok": True, "data_mode": s.data_mode, "llm_mode": svc.brains.mode, "models": s.gemini_model_list,
             "broker": svc.broker.name if svc.broker else "paper", "broker_live": bool(svc.broker and svc.broker.live),
             "orders_enabled": s.orders_enabled, "telegram": s.telegram_configured,
-            "gemini_keys": svc.brains.pool.status() if svc.brains.pool else [], "auth_required": bool(s.app_api_key),
+            "gemini_keys": svc.brains.pool.status() if svc.brains.pool else [], "auth_required": True, "logins": True,
             "database": "postgres" if s.is_postgres else "sqlite", "time": now_ist().isoformat(timespec="seconds"),
             "tape": TAPE.get(s.data_mode, [])}
 
@@ -101,31 +103,28 @@ def _run_dict(r: Run) -> dict:
             "summary": r.summary, "interrupt": r.interrupt, "error": r.error, "data_mode": r.data_mode, "llm_mode": r.llm_mode}
 
 
-@router.post("/runs", dependencies=auth)
-def create_run(body: RunIn, db: Session = Depends(get_db)):
+@router.post("/runs")
+def create_run(body: RunIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
     s = get_settings()
     inputs = body.model_dump()
     inputs["universe"] = [u.strip().upper() for u in (body.universe or s.universe_list) if u.strip()][:40]
     svc = services()
-    run = Run(inputs=inputs, data_mode=s.data_mode, llm_mode=svc.brains.mode, status="queued")
+    run = Run(user_id=user.id, inputs=inputs, data_mode=svc.ctx(user.id).data_mode, llm_mode=svc.brains.mode, status="queued")
     db.add(run)
     db.commit()
-    svc.runner.start(run.id, inputs)
+    svc.runner.start(run.id, inputs, user.id)
     return _run_dict(run)
 
 
-@router.get("/runs", dependencies=auth)
-def list_runs(limit: int = 20, db: Session = Depends(get_db)):
-    rows = db.scalars(select(Run).order_by(Run.created_at.desc()).limit(limit)).all()
+@router.get("/runs")
+def list_runs(limit: int = 20, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = db.scalars(select(Run).where(Run.user_id == user.id).order_by(Run.created_at.desc()).limit(limit)).all()
     return [_run_dict(r) for r in rows]
 
 
-@router.get("/runs/{run_id}", dependencies=auth)
-def get_run(run_id: str, db: Session = Depends(get_db)):
-    r = db.get(Run, run_id)
-    if not r:
-        raise HTTPException(404, "Run not found")
-    return _run_dict(r)
+@router.get("/runs/{run_id}")
+def get_run(run_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return _run_dict(own_run(db, run_id, user))
 
 
 def _events_after(run_id: str, after: int, limit: int = 500) -> tuple[list[dict], str | None]:
@@ -137,15 +136,18 @@ def _events_after(run_id: str, after: int, limit: int = 500) -> tuple[list[dict]
                 run.status if run else None)
 
 
-@router.get("/runs/{run_id}/events", dependencies=auth)
-def run_events(run_id: str, after: int = 0):
+@router.get("/runs/{run_id}/events")
+def run_events(run_id: str, after: int = 0, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    own_run(db, run_id, user)
     events, status = _events_after(run_id, after)
     return {"events": events, "status": status}
 
 
-@router.get("/runs/{run_id}/stream", dependencies=auth)
-async def run_stream(run_id: str, request: Request, after: int = 0):
+@router.get("/runs/{run_id}/stream")
+async def run_stream(run_id: str, request: Request, after: int = 0, user: User = Depends(current_user)):
     """Server-sent events: replays everything after `after`, then follows the run live."""
+    with SessionLocal() as db:
+        own_run(db, run_id, user)
     last_event = request.headers.get("last-event-id")
     cursor = int(last_event) if last_event and last_event.isdigit() else after
 
@@ -177,11 +179,9 @@ async def run_stream(run_id: str, request: Request, after: int = 0):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
 
 
-@router.post("/runs/{run_id}/pause", dependencies=auth)
-def pause_run(run_id: str, db: Session = Depends(get_db)):
-    r = db.get(Run, run_id)
-    if not r:
-        raise HTTPException(404, "Run not found")
+@router.post("/runs/{run_id}/pause")
+def pause_run(run_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    r = own_run(db, run_id, user)
     if r.status not in ("running", "queued"):
         return {"ok": False, "detail": f"Run is {r.status}"}
     r.pause_requested = True
@@ -198,12 +198,10 @@ class BudgetIn(BaseModel):
     target_r: float | None = Field(default=None, ge=1.0, le=10)
 
 
-@router.post("/runs/{run_id}/budget", dependencies=auth)
-def change_budget(run_id: str, body: BudgetIn, db: Session = Depends(get_db)):
+@router.post("/runs/{run_id}/budget")
+def change_budget(run_id: str, body: BudgetIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
     """Edit the budget while the debate runs. Applied before the next agent turn (at once if paused)."""
-    r = db.get(Run, run_id)
-    if not r:
-        raise HTTPException(404, "Run not found")
+    r = own_run(db, run_id, user)
     if r.status in ("completed", "failed"):
         raise HTTPException(409, "This debate has finished. Start a new debate with the new budget.")
     change = {k: v for k, v in body.model_dump().items() if v is not None and v != (r.inputs or {}).get(k)}
@@ -221,11 +219,9 @@ class ResumeIn(BaseModel):
     question: str | None = Field(default=None, max_length=500)
 
 
-@router.post("/runs/{run_id}/resume", dependencies=auth)
-def resume_run(run_id: str, body: ResumeIn, db: Session = Depends(get_db)):
-    r = db.get(Run, run_id)
-    if not r:
-        raise HTTPException(404, "Run not found")
+@router.post("/runs/{run_id}/resume")
+def resume_run(run_id: str, body: ResumeIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    r = own_run(db, run_id, user)
     if r.status != "paused":
         raise HTTPException(409, f"Run is {r.status}, not paused")
     if body.action == "ask" and not (body.question or "").strip():
@@ -235,17 +231,33 @@ def resume_run(run_id: str, body: ResumeIn, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ GIFT Nifty
+class GiftIn(BaseModel):
+    level: float = Field(gt=1000, lt=200000)
+
+
+@router.get("/market/gift-nifty")
+def gift_nifty(user: User = Depends(current_user)):
+    return services().gift.snapshot()
+
+
+@router.post("/market/gift-nifty")
+def set_gift_nifty(body: GiftIn, user: User = Depends(current_user)):
+    """Type in the level you see in the Angel One or NSE IX app (shared with all users)."""
+    return services().gift.set_manual(body.level, user.username)
+
+
 # ------------------------------------------------------------------ live prices
-@router.get("/quotes", dependencies=auth)
-def quotes(keys: str):
+@router.get("/quotes")
+def quotes(keys: str, user: User = Depends(current_user)):
     ks = [k for k in keys.split(",") if k][:200]
-    return services().live.snapshot(ks, max_age_seconds=3)
+    return services().ctx(user.id).live.snapshot(ks, max_age_seconds=3)
 
 
-@router.get("/quotes/stream", dependencies=auth)
-async def quotes_stream(keys: str, request: Request):
+@router.get("/quotes/stream")
+async def quotes_stream(keys: str, request: Request, user: User = Depends(current_user)):
     ks = [k for k in keys.split(",") if k][:200]
-    live = services().live
+    live = services().ctx(user.id).live
 
     async def gen():
         yield "retry: 3000\n\n"
@@ -269,17 +281,17 @@ def _decision_dict(d: Decision) -> dict:
             "outcome_status": d.outcome_status, "outcome_r": d.outcome_r, "outcome_detail": d.outcome_detail}
 
 
-@router.get("/decisions", dependencies=auth)
-def list_decisions(limit: int = 100, db: Session = Depends(get_db)):
-    rows = db.scalars(select(Decision).order_by(Decision.created_at.desc()).limit(limit)).all()
+@router.get("/decisions")
+def list_decisions(limit: int = 100, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = db.scalars(select(Decision).where(Decision.user_id == user.id).order_by(Decision.created_at.desc()).limit(limit)).all()
     return [_decision_dict(d) for d in rows]
 
 
-@router.post("/decisions/evaluate", dependencies=auth)
-def evaluate(db: Session = Depends(get_db)):
+@router.post("/decisions/evaluate")
+def evaluate(db: Session = Depends(get_db), user: User = Depends(current_user)):
     svc = services()
-    n = outcomes.evaluate_pending(db, svc.md, allow_future=False)
-    lessons_mod.mine(db, get_settings())
+    n = outcomes.evaluate_pending(db, svc.ctx(user.id).md, allow_future=False, user_id=user.id)
+    lessons_mod.mine(db, get_settings(), user.id)
     return {"evaluated": n}
 
 
@@ -316,9 +328,11 @@ def _trade_dict(t: Trade) -> dict:
             "tags": t.tags, "overrode_verdict": t.overrode_verdict, "notes": t.notes}
 
 
-@router.post("/trades", dependencies=auth)
-def create_trade(body: TradeIn, db: Session = Depends(get_db)):
+@router.post("/trades")
+def create_trade(body: TradeIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
     d = db.get(Decision, body.decision_id) if body.decision_id else None
+    if d and d.user_id != user.id:
+        raise HTTPException(404, "Decision not found")
     tags = list(d.tags or []) if d else [f"strategy:{body.strategy}"]
     override = None
     if d and d.decision in ("SKIP", "WAIT"):
@@ -327,7 +341,7 @@ def create_trade(body: TradeIn, db: Session = Depends(get_db)):
         if (d.verdict or {}).get("unresolved_fatal"):
             tags.append("betrayer:fatal_ignored")
     hold = body.time_stop_days or (d.time_stop_days if d else None) or 3
-    t = Trade(decision_id=body.decision_id, underlying=body.underlying.upper(), instrument_key=body.instrument_key,
+    t = Trade(user_id=user.id, decision_id=body.decision_id, underlying=body.underlying.upper(), instrument_key=body.instrument_key,
               contract=body.contract, strategy=body.strategy, setup_id=d.setup_id if d else None, mode=body.mode,
               entry_price=body.entry_price, lots=body.lots, lot_size=body.lot_size,
               stop=body.stop if body.stop is not None else (d.stop if d else None),
@@ -336,35 +350,35 @@ def create_trade(body: TradeIn, db: Session = Depends(get_db)):
               notes=body.notes)
     db.add(t)
     db.commit()
-    services().live.subscribe([body.instrument_key] if body.instrument_key else [])
+    services().ctx(user.id).live.subscribe([body.instrument_key] if body.instrument_key else [])
     return _trade_dict(t)
 
 
-@router.get("/trades", dependencies=auth)
-def list_trades(status: str | None = None, db: Session = Depends(get_db)):
-    q = select(Trade).order_by(Trade.created_at.desc())
+@router.get("/trades")
+def list_trades(status: str | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    q = select(Trade).where(Trade.user_id == user.id).order_by(Trade.created_at.desc())
     if status:
         q = q.where(Trade.status == status)
     return [_trade_dict(t) for t in db.scalars(q).all()]
 
 
-@router.post("/trades/{trade_id}/close", dependencies=auth)
-def close_trade(trade_id: str, body: CloseIn, db: Session = Depends(get_db)):
+@router.post("/trades/{trade_id}/close")
+def close_trade(trade_id: str, body: CloseIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
     t = db.get(Trade, trade_id)
-    if not t:
+    if not t or t.user_id != user.id:
         raise HTTPException(404, "Trade not found")
     if t.status == "closed":
         raise HTTPException(409, "Trade already closed")
-    close_trade_row(db, t, body.exit_price, body.exit_reason, services().md, body.charges)
+    close_trade_row(db, t, body.exit_price, body.exit_reason, services().ctx(user.id).md, body.charges)
     db.commit()
-    new = lessons_mod.mine(db, get_settings())
+    new = lessons_mod.mine(db, get_settings(), user.id)
     return {"trade": _trade_dict(t), "active_lessons": len(new)}
 
 
-@router.delete("/trades/{trade_id}", dependencies=auth)
-def delete_trade(trade_id: str, db: Session = Depends(get_db)):
+@router.delete("/trades/{trade_id}")
+def delete_trade(trade_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
     t = db.get(Trade, trade_id)
-    if t:
+    if t and t.user_id == user.id:
         db.delete(t)
         db.commit()
     return {"ok": True}
@@ -378,26 +392,26 @@ def _lesson_dict(l: Lesson) -> dict:
             "updated_at": l.updated_at.isoformat()}
 
 
-@router.get("/lessons", dependencies=auth)
-def list_lessons(db: Session = Depends(get_db)):
-    rows = db.scalars(select(Lesson).order_by(Lesson.active.desc(), Lesson.loss_rate.desc())).all()
+@router.get("/lessons")
+def list_lessons(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = db.scalars(select(Lesson).where(Lesson.user_id == user.id).order_by(Lesson.active.desc(), Lesson.loss_rate.desc())).all()
     return [_lesson_dict(l) for l in rows]
 
 
-@router.post("/lessons/recompute", dependencies=auth)
-def recompute_lessons(db: Session = Depends(get_db)):
-    outcomes.evaluate_pending(db, services().md)
-    return [_lesson_dict(l) for l in lessons_mod.mine(db, get_settings())]
+@router.post("/lessons/recompute")
+def recompute_lessons(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    outcomes.evaluate_pending(db, services().ctx(user.id).md, user_id=user.id)
+    return [_lesson_dict(l) for l in lessons_mod.mine(db, get_settings(), user.id)]
 
 
 class LessonPatch(BaseModel):
     muted: bool
 
 
-@router.patch("/lessons/{lesson_id}", dependencies=auth)
-def patch_lesson(lesson_id: str, body: LessonPatch, db: Session = Depends(get_db)):
+@router.patch("/lessons/{lesson_id}")
+def patch_lesson(lesson_id: str, body: LessonPatch, db: Session = Depends(get_db), user: User = Depends(current_user)):
     l = db.get(Lesson, lesson_id)
-    if not l:
+    if not l or l.user_id != user.id:
         raise HTTPException(404, "Lesson not found")
     l.muted = body.muted
     db.commit()
@@ -405,24 +419,18 @@ def patch_lesson(lesson_id: str, body: LessonPatch, db: Session = Depends(get_db
 
 
 # ------------------------------------------------------------------ weekly report
-@router.get("/reports/weekly", dependencies=auth)
-def weekly(week_start: date | None = None, refresh: bool = True, db: Session = Depends(get_db)):
+@router.get("/reports/weekly")
+def weekly(week_start: date | None = None, refresh: bool = True, db: Session = Depends(get_db), user: User = Depends(current_user)):
     if refresh:
-        outcomes.evaluate_pending(db, services().md)
-    data = report_mod.build(db, week_start)
-    monday = date.fromisoformat(data["week_start"])
-    row = db.scalar(select(WeeklyReport).where(WeeklyReport.week_start == monday))
-    if row:
-        row.data, row.created_at = data, utcnow()
-    else:
-        db.add(WeeklyReport(week_start=monday, data=data))
+        outcomes.evaluate_pending(db, services().ctx(user.id).md, user_id=user.id)
+    data = report_mod.build(db, week_start, user.id)
     db.commit()
     return data
 
 
-@router.get("/reports/weeks", dependencies=auth)
-def weeks(db: Session = Depends(get_db)):
-    firsts = db.scalars(select(Decision.created_at).order_by(Decision.created_at)).first()
+@router.get("/reports/weeks")
+def weeks(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    firsts = db.scalars(select(Decision.created_at).where(Decision.user_id == user.id).order_by(Decision.created_at)).first()
     start = report_mod.aware(firsts).astimezone(IST).date() if firsts else today_ist()
     monday = start - timedelta(days=start.weekday())
     out, cur = [], today_ist() - timedelta(days=today_ist().weekday())
@@ -455,8 +463,11 @@ def add_event(body: EventIn, db: Session = Depends(get_db)):
     return {"id": e.id}
 
 
-@router.delete("/calendar/{event_id}", dependencies=auth)
-def delete_event(event_id: int, db: Session = Depends(get_db)):
+@router.delete("/calendar/{event_id}")
+def delete_event(event_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """The calendar is shared by everyone (market facts), so only an admin can remove events."""
+    if not user.is_admin:
+        raise HTTPException(403, "Only an admin can remove shared calendar events.")
     e = db.get(CalendarEvent, event_id)
     if e:
         db.delete(e)
@@ -465,16 +476,16 @@ def delete_event(event_id: int, db: Session = Depends(get_db)):
 
 
 # ------------------------------------------------------------------ demo data
-@router.post("/demo/seed", dependencies=auth)
-def demo_seed(db: Session = Depends(get_db)):
-    """Demo mode only: fills the journal with ~6 weeks of simulated decisions and trades so the
+@router.post("/demo/seed")
+def demo_seed(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Demo data only: fills YOUR journal with ~6 weeks of simulated decisions and trades so the
     lessons and weekly report pages have something to show."""
-    s = get_settings()
-    if s.data_mode != "demo":
-        raise HTTPException(400, "Seeding is only allowed with DATA_MODE=demo")
+    C = services().ctx(user.id)
+    if C.data_mode != "demo":
+        raise HTTPException(400, "Seeding is only allowed on demo data")
     from ..learning.demo_seed import seed
 
-    return seed(db, services().md)
+    return seed(db, C.md, user.id)
 
 
 __all__ = ["router", "trade_tags", "datetime"]

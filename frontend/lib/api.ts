@@ -1,21 +1,38 @@
 "use client";
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
-const KEY_STORAGE = "desk.appKey";
+const TOKEN_STORAGE = "desk.token";
+let memToken = "";
 
-export function getKey(): string {
+/** The login token (kept in this browser only). */
+export function getToken(): string {
   try {
-    return localStorage.getItem(KEY_STORAGE) || "";
+    return localStorage.getItem(TOKEN_STORAGE) || memToken;
   } catch {
-    return "";
+    return memToken;
   }
 }
 
-export function setKey(key: string) {
+export function setToken(token: string) {
+  memToken = token;
   try {
-    localStorage.setItem(KEY_STORAGE, key);
+    if (token) localStorage.setItem(TOKEN_STORAGE, token);
+    else localStorage.removeItem(TOKEN_STORAGE);
   } catch {
-    /* storage unavailable: key lives for this page only */
+    /* storage unavailable: token lives for this page only */
+  }
+}
+
+export function authHeaders(): Record<string, string> {
+  const t = getToken();
+  return t ? { Authorization: `Bearer ${t}` } : {};
+}
+
+/** Clears the token and sends the browser to the login page. */
+export function logout(reason = "") {
+  setToken("");
+  if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
+    window.location.href = `/login${reason ? `?m=${encodeURIComponent(reason)}` : ""}`;
   }
 }
 
@@ -30,7 +47,7 @@ export class ApiError extends Error {
 export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", "X-App-Key": getKey(), ...(init.headers || {}) },
+    headers: { "Content-Type": "application/json", ...authHeaders(), ...(init.headers || {}) },
     cache: "no-store",
   });
   if (!res.ok) {
@@ -41,7 +58,7 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
     } catch {
       /* keep status text */
     }
-    if (res.status === 401) detail = "The app key is missing or wrong. Enter it under Settings in the sidebar.";
+    if (res.status === 401 && !path.startsWith("/auth/login") && !path.startsWith("/auth/setup")) logout(detail);
     throw new ApiError(res.status, detail);
   }
   return res.json() as Promise<T>;
@@ -68,10 +85,11 @@ export function openStream(
         ctrl.current = new AbortController();
         const sep = path.includes("?") ? "&" : "?";
         const res = await fetch(`${API_URL}${path}${sep}after=${lastId}`, {
-          headers: { "X-App-Key": getKey(), Accept: "text/event-stream" },
+          headers: { ...authHeaders(), Accept: "text/event-stream" },
           signal: ctrl.current.signal,
           cache: "no-store",
         });
+        if (res.status === 401) { logout("Please log in again."); break; }
         if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
         opts.onState?.("open");
         const reader = res.body.getReader();

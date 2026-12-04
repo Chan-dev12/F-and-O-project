@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     # --- Security / web ---------------------------------------------------
     # Shared secret the frontend sends in the X-App-Key header. Leave empty only for local dev.
     app_api_key: str = ""
+    secret_key: str = ""  # signs logins and encrypts saved broker keys; falls back to APP_API_KEY
+    admin_username: str = ""  # first admin, created at startup when there are no users yet
+    admin_password: str = ""
+    session_days: int = 14
     # Comma-separated list of allowed browser origins (your Vercel URL, localhost for dev).
     frontend_origins: str = "http://localhost:3000"
     # Optional regex for extra origins, e.g. Vercel preview deployments.
@@ -51,6 +55,14 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     trade_manager_interval_seconds: int = 30
+
+    # --- GIFT Nifty (NSE IX, GIFT City): early read on how Nifty may open -------
+    # Angel One's API has no NSE IX data. Point GIFT_NIFTY_URL at a JSON feed you are allowed to use and set
+    # GIFT_NIFTY_FIELD to the dotted path of the price (e.g. "data.ltp" or "result.0.last"); otherwise enter
+    # the level by hand in the app (from the Angel One app or the NSE IX app).
+    gift_nifty_url: str = ""
+    gift_nifty_field: str = ""
+    gift_nifty_refresh_seconds: int = 60
 
     # --- Web news (free Google News RSS; Gemini classifies the headlines) ------
     news_enabled: bool = True

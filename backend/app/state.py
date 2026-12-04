@@ -14,10 +14,16 @@ _pool = None
 
 class AppServices:
     def __init__(self, md, live, brains, graph, runner, checkpointer_kind: str, broker=None, manager=None,
-                 telegram=None, news=None):
+                 telegram=None, news=None, contexts=None):
         self.md, self.live, self.brains, self.graph, self.runner = md, live, brains, graph, runner
         self.checkpointer_kind = checkpointer_kind
         self.broker, self.manager, self.telegram, self.news = broker, manager, telegram, news
+        self.contexts = contexts
+        self.gift = None
+
+    def ctx(self, user_id: str | None):
+        """Market data, live prices and broker for one user (see contexts.py)."""
+        return self.contexts.get(user_id)
 
 
 def _market(settings):
@@ -64,21 +70,32 @@ def init_services() -> AppServices:
     from .market.broker import PaperBroker
     from .notify import Telegram
 
+    from .auth import bootstrap_admin
+    from .contexts import ContextRegistry, UserCtx
+
     s = get_settings()
+    bootstrap_admin()
     md = _market(s)
-    broker = md if s.data_mode == "angelone" else PaperBroker(s)  # your Angel One account, or paper
+    broker = md if s.data_mode == "angelone" else PaperBroker(s)  # the server's Angel One account, or paper
     live = LivePrices(md, interval=2.0)
+    contexts = ContextRegistry(s, UserCtx("server", md, live, broker, s, s.orders_enabled, s.telegram_chat_id or None, owns_live=False))
     brains = Brains(s)
     saver, kind = _checkpointer(s)
-    graph = build_graph(Services(s, md, live, brains, broker), saver)
+    graph_services = Services(s, contexts, brains)
+    graph = build_graph(graph_services, saver)
     tg = Telegram(s)
-    manager = TradeManager(s, md, live, broker, tg)
-    news = NewsService(s, brains.pool, tg)
-    _svc = AppServices(md, live, brains, graph, RunManager(graph), kind, broker, manager, tg, news)
+    manager = TradeManager(s, contexts, tg)
+    news = NewsService(s, brains.pool, tg, contexts=contexts)
+    _svc = AppServices(md, live, brains, graph, RunManager(graph), kind, broker, manager, tg, news, contexts)
     live.start()
     manager.start()
     if s.news_enabled:
         news.start()
+    from .market.giftnifty import GiftNifty
+
+    _svc.gift = GiftNifty(s, contexts.default)
+    graph_services.gift = _svc.gift
+    _svc.gift.start()
     log.info("services ready: data=%s broker=%s llm=%s checkpointer=%s", md.name, broker.name, brains.mode, kind)
     return _svc
 
@@ -91,10 +108,14 @@ def shutdown() -> None:
     global _svc
     if _svc is not None:
         _svc.live.stop()
+        if _svc.contexts:
+            _svc.contexts.stop_all()
         if _svc.manager:
             _svc.manager.stop()
         if _svc.news:
             _svc.news.stop()
+        if _svc.gift:
+            _svc.gift.stop()
     if _pool is not None:
         _pool.close()
     _svc = None

@@ -64,7 +64,10 @@ def test_refresh_stores_news_adds_events_and_alerts(client):
     from app.models import Alert, CalendarEvent, NewsItem, Trade
 
     with session_scope() as db:
-        db.add(Trade(underlying="INFY", contract="INFY CE", strategy="BUY_CE", entry_price=10, lots=1, lot_size=1, stop=7, target=16))
+        from app.models import User
+
+        admin = db.query(User).filter(User.username == "admin").one()
+        db.add(Trade(user_id=admin.id, underlying="INFY", contract="INFY CE", strategy="BUY_CE", entry_price=10, lots=1, lot_size=1, stop=7, target=16))
     svc = NewsService(Settings(news_symbols_max=3, universe="INFY,RELIANCE,NIFTY"), pool=None, telegram=None, http_get=fake_get)
     svc.queries = lambda held: [("india", "Sensex Nifty"), ("stock", "Infosys shares")]
     out = svc.refresh()

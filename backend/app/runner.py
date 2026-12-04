@@ -73,8 +73,8 @@ class RunManager:
     def _lock(self, run_id: str) -> threading.Lock:
         return self._locks.setdefault(run_id, threading.Lock())
 
-    def start(self, run_id: str, inputs: dict) -> None:
-        state = {"run_id": run_id, "inputs": inputs}
+    def start(self, run_id: str, inputs: dict, user_id: str | None = None) -> None:
+        state = {"run_id": run_id, "inputs": inputs, "user_id": user_id}
         threading.Thread(target=self._execute, args=(run_id, state), daemon=True, name=f"run-{run_id}").start()
 
     def resume(self, run_id: str, payload: dict) -> bool:

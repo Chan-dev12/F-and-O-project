@@ -36,9 +36,9 @@ def market_session(now: datetime | None = None) -> dict:
     return {"open": is_open, "minutes_since_open": minutes if is_open else None, "now": now.isoformat(timespec="minutes")}
 
 
-def journal_state(db: Session) -> dict:
+def journal_state(db: Session, user_id: str | None = None) -> dict:
     today = today_ist()
-    trades = db.scalars(select(Trade)).all()
+    trades = db.scalars(select(Trade).where(Trade.user_id == user_id)).all()
     closed_today = sorted(
         [t for t in trades if t.status == "closed" and t.exit_time and aware(t.exit_time).astimezone(IST).date() == today],
         key=lambda t: aware(t.exit_time),

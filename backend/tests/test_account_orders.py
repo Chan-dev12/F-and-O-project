@@ -36,11 +36,14 @@ def _proposal(decision="TAKE"):
          "stop": round(px * 0.7, 2), "target": round(px * 1.6, 2), "lots": 1, "lot_size": c.lot_size, "max_loss": round(px * 0.3 * c.lot_size),
          "capital_used": round(px * c.lot_size), "reward_risk": 2.0, "dte": 10, "worst_case_loss": round(px * c.lot_size),
          "thesis": {"entry_zone_low": px * 0.9, "entry_zone_high": px * 1.1}}
+    from app.models import User
+
     with session_scope() as db:
-        run = Run(inputs={"capital": 1_000_000, "risk_pct": 2, "tolerance_pct": 10, "hold_days": 3})
+        admin = db.query(User).filter(User.username == "admin").one()
+        run = Run(user_id=admin.id, inputs={"capital": 1_000_000, "risk_pct": 2, "tolerance_pct": 10, "hold_days": 3})
         db.add(run)
         db.flush()
-        d = Decision(run_id=run.id, underlying="INFY", instrument_key=c.instrument_key, contract=c.trading_symbol, strategy="BUY_CE",
+        d = Decision(user_id=admin.id, run_id=run.id, underlying="INFY", instrument_key=c.instrument_key, contract=c.trading_symbol, strategy="BUY_CE",
                      direction="long", decision=decision, entry=px, stop=v["stop"], target=v["target"], time_stop_days=3,
                      lots=1, lot_size=c.lot_size, max_loss=v["max_loss"], capital_used=v["capital_used"], reward_risk=2.0,
                      thesis=v, verdict={"summary": "test"})
@@ -100,7 +103,7 @@ def test_trade_manager_closes_paper_trade_at_stop_once(client):
 
 def test_telegram_not_configured_is_reported(client):
     r = client.post("/alerts/test", headers=H).json()
-    assert r["ok"] is False and "not set up" in r["message"]
+    assert r["ok"] is False and "chat id" in r["message"]
 
 
 def test_assistant_streams_offline_answer(client):

@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { API_URL, api, getKey, openStream, post, setKey } from "@/lib/api";
+import { API_URL, api, getToken, logout, openStream, post } from "@/lib/api";
 import { price, when } from "@/lib/format";
 import Assistant from "./Assistant";
 import { Bell, Gear, Logo, Moon, Sun } from "./Icons";
@@ -15,6 +15,7 @@ type Health = {
   models: string[];
   gemini_keys: { slot: number; key: string; state: string }[];
   auth_required: boolean;
+  user?: Me;
   database: string;
   broker?: string;
   broker_live?: boolean;
@@ -22,6 +23,8 @@ type Health = {
   telegram?: boolean;
   tape: { key: string; name: string }[];
 };
+export type Me = { id: string; username: string; is_admin: boolean; has_angel_keys: boolean; orders_enabled: boolean;
+  data_mode: string; broker: string; broker_live: boolean; orders_live: boolean; telegram: boolean; tape: { key: string; name: string }[] };
 type Quote = { ltp: number; ts: string; prev: number | null };
 type Ctx = {
   health: Health | null;
@@ -54,11 +57,16 @@ function marketOpen(): boolean {
 
 export default function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
+  if (path.startsWith("/login")) return <>{children}</>;
+  return <Desk path={path}>{children}</Desk>;
+}
+
+function Desk({ children, path }: { children: React.ReactNode; path: string }) {
+  const router = useRouter();
   const [health, setHealth] = useState<Health | null>(null);
   const [healthErr, setHealthErr] = useState("");
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
   const [extra, setExtra] = useState<{ key: string; name: string }[]>([]);
-  const [settings, setSettings] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [open, setOpen] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
@@ -79,16 +87,20 @@ export default function Shell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let alive = true;
+    if (!getToken()) {
+      logout();
+      return;
+    }
     const load = () =>
-      fetch(`${API_URL}/health`, { cache: "no-store" })
-        .then((r) => r.json())
-        .then((h) => {
+      Promise.all([fetch(`${API_URL}/health`, { cache: "no-store" }).then((r) => r.json()), api<Me>("/auth/me")])
+        .then(([h, me]) => {
           if (!alive) return;
-          setHealth(h);
+          // the account you see (data source, broker, tape) is yours, not the server's
+          setHealth({ ...h, data_mode: me.data_mode, broker: me.broker, broker_live: me.broker_live, orders_enabled: me.orders_live,
+                      telegram: me.telegram, tape: me.tape, user: me });
           setHealthErr("");
-          if (h.auth_required && !getKey()) setSettings(true);
         })
-        .catch(() => alive && setHealthErr("Can't reach the backend. On Render's free plan it can take about a minute to wake up."));
+        .catch((e) => alive && setHealthErr(e?.status === 401 ? "" : "Can't reach the backend. On Render's free plan it can take about a minute to wake up."));
     load();
     const t = setInterval(load, 60000);
     return () => {
@@ -115,8 +127,8 @@ export default function Shell({ children }: { children: React.ReactNode }) {
   }, [keyList, health]);
 
   const watch = useCallback((items: { key: string; name: string }[]) => setExtra(items), []);
-  const ctx = useMemo(() => ({ health, quotes, watch, openSettings: () => setSettings(true), runId, setRunId }),
-    [health, quotes, watch, runId]);
+  const ctx = useMemo(() => ({ health, quotes, watch, openSettings: () => router.push("/settings"), runId, setRunId }),
+    [health, quotes, watch, runId, router]);
   const live = health?.data_mode === "angelone" || health?.data_mode === "upstox";
 
   return (
@@ -149,12 +161,13 @@ export default function Shell({ children }: { children: React.ReactNode }) {
               <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}>
                 {theme === "dark" ? <Sun /> : <Moon />}
               </button>
-              <button type="button" className="icon-btn" onClick={() => setSettings(true)} aria-label="Settings"><Gear /></button>
+              {health?.user && <UserMenu me={health.user} />}
             </div>
           </div>
         </header>
         <div className="indices" aria-label="Live prices">
           {healthErr && <span className="muted">{healthErr}</span>}
+          {health && <GiftTile />}
           {!healthErr && tapeItems.length === 0 && <span className="muted">Connecting to live prices…</span>}
           {tapeItems.map((i) => {
             const q = quotes[i.key];
@@ -174,11 +187,10 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           })}
         </div>
         {health?.data_mode === "demo" && (
-          <div className="demo-flag">Demo data: prices, option chains and lot sizes are synthetic. Set DATA_MODE=angelone on the backend to use your Angel One account.</div>
+          <div className="demo-flag">Demo data: prices, option chains and lot sizes are synthetic. Add your Angel One keys under <Link href="/settings">My settings</Link> to use your own account.</div>
         )}
         <main className="page">{children}</main>
       </div>
-      {settings && <SettingsDialog health={health} onClose={() => setSettings(false)} />}
       {health && <Assistant />}
     </DeskCtx.Provider>
   );
@@ -229,52 +241,55 @@ function Alerts() {
   );
 }
 
-function SettingsDialog({ health, onClose }: { health: Health | null; onClose: () => void }) {
-  const [key, setK] = useState(getKey());
-  const [msg, setMsg] = useState("");
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
-    setKey(key.trim());
-    try {
-      await api("/meta");
-      setMsg("Connected.");
-      setTimeout(onClose, 600);
-    } catch (err: any) {
-      setMsg(err.message);
-    }
-  }
+/** GIFT Nifty (NSE IX): the earliest read on how Nifty may open. Feed if configured, else typed in. */
+function GiftTile() {
+  const [g, setG] = useState<any>(null);
+  const load = useCallback(() => api<any>("/market/gift-nifty").then(setG).catch(() => {}), []);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 60000);
+    return () => clearInterval(t);
+  }, [load]);
+  const edit = async () => {
+    const v = window.prompt("GIFT Nifty level (from the Angel One or NSE IX app):", g?.level ? String(g.level) : "");
+    const n = Number(String(v || "").replace(/,/g, ""));
+    if (n > 1000) setG(await post("/market/gift-nifty", { level: n }).catch(() => g));
+  };
+  const gap = g?.implied_gap_pct;
   return (
-    <div className="dialog-back" role="dialog" aria-modal="true" aria-labelledby="settings-title" onClick={onClose}>
-      <form className="dialog" onClick={(e) => e.stopPropagation()} onSubmit={save}>
-        <h2 id="settings-title">Settings</h2>
-        <p className="small">Backend: {API_URL}</p>
-        <div className="field">
-          <label htmlFor="appkey">App key</label>
-          <input id="appkey" className="input" type="password" value={key} onChange={(e) => setK(e.target.value)} autoFocus
-                 placeholder="The APP_API_KEY you set on Render" />
-          <span className="hint">Saved in this browser only.</span>
+    <button type="button" className="idx" onClick={edit} style={{ textAlign: "left", cursor: "pointer", font: "inherit", color: "inherit" }}
+            title={g?.level ? `GIFT Nifty ${g.source === "feed" ? "feed" : `typed by ${g.by}`}, as of ${g.as_of} IST. Click to update.` : "Click to enter the GIFT Nifty level"}>
+      <div className="n">GIFT Nifty {g?.stale && g?.level ? "· old" : ""}</div>
+      <div>
+        <span className="p num">{g?.level ? price(g.level) : "Add"}</span>
+        {gap != null && !g?.stale && <span className={`c num ${gap > 0 ? "up" : gap < 0 ? "down" : ""}`}>gap {gap > 0 ? "+" : ""}{gap.toFixed(2)}%</span>}
+      </div>
+    </button>
+  );
+}
+
+function UserMenu({ me }: { me: Me }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+  return (
+    <div ref={ref} style={{ position: "relative" }}>
+      <button type="button" className="icon-btn userbtn" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={`Account menu for ${me.username}`}>
+        {me.username.slice(0, 1).toUpperCase()}
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <div className="menu-head"><b>{me.username}</b><span>{me.is_admin ? "Admin" : "Member"} · {me.broker_live ? "Angel One connected" : "paper account"}</span></div>
+          <Link href="/settings" role="menuitem" onClick={() => setOpen(false)}><Gear size={16} /> My settings</Link>
+          {me.is_admin && <Link href="/admin" role="menuitem" onClick={() => setOpen(false)}>👥 Users</Link>}
+          <button type="button" role="menuitem" onClick={() => logout()}>↩ Log out</button>
         </div>
-        {health && (
-          <div className="field">
-            <span className="label">Connections</span>
-            <span className="small">Data: {health.data_mode} · Account: {health.broker_live ? "Angel One (live)" : "paper"} ·
-              Real orders: {health.orders_enabled ? "on" : "off"} · Telegram: {health.telegram ? "on" : "off"} · Agents: {health.llm_mode}</span>
-          </div>
-        )}
-        {health && health.gemini_keys.length > 0 && (
-          <div className="field">
-            <span className="label">Gemini keys (tried in order)</span>
-            {health.gemini_keys.map((k) => (
-              <span className="small" key={k.slot}>Key {k.slot} {k.key}: {k.state}</span>
-            ))}
-          </div>
-        )}
-        {msg && <p className={msg === "Connected." ? "small" : "error-text"}>{msg}</p>}
-        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-          <button type="button" className="btn ghost" onClick={onClose}>Close</button>
-          <button className="btn primary">Save key</button>
-        </div>
-      </form>
+      )}
     </div>
   );
 }

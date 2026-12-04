@@ -181,8 +181,9 @@ run fit comfortably. A paused debate survives the sleep because its state lives 
 2. Set **Root Directory** to `frontend`. Framework: Next.js (detected).
 3. Add the environment variable `NEXT_PUBLIC_API_URL` = `https://<your-service>.onrender.com` (no trailing slash).
 4. Deploy. Copy the Vercel URL into Render's `FRONTEND_ORIGINS` and redeploy the backend.
-5. Open the app, click the **gear icon** (top right), and paste the `APP_API_KEY` from Render. It's stored in that
-   browser only.
+5. Open the app. The first time, it asks you to **create the admin account** (username, password and the
+   `APP_API_KEY` from Render, which proves you own the server). Or set `ADMIN_USERNAME` and `ADMIN_PASSWORD` on Render
+   to create it automatically. Then add other users under **your initial (top right) → Users**.
 
 The Hobby plan is for personal, non-commercial use, which fits a personal trading desk.
 
@@ -203,6 +204,8 @@ The Hobby plan is for personal, non-commercial use, which fits a personal tradin
 | Account | `api/account.py`, `engine/portfolio.py`, `app/account` | Funds, day P&L vs lock, portfolio heat, Greeks by underlying, positions, holdings, orders. |
 | News | `news.py`, `api/news.py`, News & events page | Every 30 minutes (06:00-23:00 IST) searches Google News RSS for India, world and your symbols; Gemini (or keyword rules) rates each headline's impact, direction, symbols and any scheduled date. Dated events go into the calendar, recent high/medium headlines go to the agents, and high-impact news touching an open trade raises an alert. Headlines and links only. |
 | Budget edits | `POST /runs/{id}/budget`, `graph.py` (`apply_budget`) | Change capital, max loss, target, stretch or holding period while the debate runs. Applied before the next agent turn (at once when paused); the current proposal is re-sized, and if it no longer fits it ends as "No trade". Finished debates re-run with the new budget. |
+| Logins and users | `auth.py`, `contexts.py`, `api/users.py`, `/login`, `/settings`, `/admin` | Username + password (PBKDF2 hashes, signed 14-day sessions). The admin adds users; nobody can sign up alone. Every user has their own debates, journal, lessons, alerts, Telegram chat and Angel One keys (encrypted with `SECRET_KEY`, checked by a test login before saving). Users without keys get demo data and a paper account. Shared: the events calendar, web news and GIFT Nifty. |
+| GIFT Nifty | `market/giftnifty.py`, tile in the top strip | Level and implied Nifty gap at the open. From a JSON feed you're allowed to use (`GIFT_NIFTY_URL` + `GIFT_NIFTY_FIELD`) or typed in (click the tile). Angel One's API has no NSE IX data. Agents see it before the open; the Betrayer objects to a 0.7%+ gap against the trade. |
 | Assistant | `api/assistant.py`, `components/Assistant.tsx` | Gemini chat with your live app data (account, open trades, last debate, lessons, prices of symbols you mention). Never places orders. |
 | Live prices | `market/live.py` | Polls LTP every 2 s (spreads priced from both legs) for everything being debated. Every agent turn starts with a fresh snapshot, and the screen shows what each agent saw. |
 | Debate | `agents/graph.py`, `brains.py`, `prompts.py` | LangGraph state machine. Decision Maker, then verifier (cited numbers must match the report; sizing and expected value recomputed in code at the live price), Betrayer (lessons auto-added), rebuttal for fatal points, risk gate, Judge. |

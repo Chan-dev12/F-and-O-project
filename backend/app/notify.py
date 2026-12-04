@@ -25,14 +25,15 @@ class Telegram:
 
     @property
     def configured(self) -> bool:
-        return self.s.telegram_configured
+        return bool(self.s.telegram_bot_token)
 
-    def send(self, text: str) -> tuple[bool, str]:
-        if not self.configured:
-            return False, "Telegram is not set up (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)."
+    def send(self, text: str, chat_id: str | None = None) -> tuple[bool, str]:
+        chat = chat_id or self.s.telegram_chat_id
+        if not (self.s.telegram_bot_token and chat):
+            return False, "Telegram is not set up (server TELEGRAM_BOT_TOKEN plus your chat id)."
         try:
             r = httpx.post(f"https://api.telegram.org/bot{self.s.telegram_bot_token}/sendMessage",
-                           json={"chat_id": self.s.telegram_chat_id, "text": text[:4000],
+                           json={"chat_id": chat, "text": text[:4000],
                                  "disable_web_page_preview": True}, timeout=10)
             if r.status_code == 200 and r.json().get("ok"):
                 return True, "sent"
@@ -42,15 +43,17 @@ class Telegram:
 
 
 def raise_alert(db: Session, tg: Telegram | None, key: str, kind: str, title: str, message: str = "",
-                level: str = "info", trade_id: str | None = None, decision_id: str | None = None) -> Alert | None:
-    """Creates the alert once per key; repeats are ignored. Returns the new alert or None."""
+                level: str = "info", trade_id: str | None = None, decision_id: str | None = None,
+                user_id: str | None = None, chat_id: str | None = None) -> Alert | None:
+    """Creates the alert once per key and user; repeats are ignored. Telegram goes only to that user's chat."""
+    key = f"{user_id or '-'}:{key}"[:120]
     if db.scalar(select(Alert.id).where(Alert.key == key)):
         return None
-    a = Alert(key=key[:120], kind=kind, title=title[:160], message=message, level=level,
-              trade_id=trade_id, decision_id=decision_id)
-    if tg and tg.configured:
+    a = Alert(key=key, kind=kind, title=title[:160], message=message, level=level,
+              trade_id=trade_id, decision_id=decision_id, user_id=user_id)
+    if tg and tg.configured and chat_id:
         icon = {"danger": "🔴", "warn": "🟠", "good": "🟢"}.get(level, "🔵")
-        ok, _ = tg.send(f"{icon} {title}\n{message}".strip())
+        ok, _ = tg.send(f"{icon} {title}\n{message}".strip(), chat_id)
         a.telegram = "sent" if ok else "failed"
     db.add(a)
     db.flush()
