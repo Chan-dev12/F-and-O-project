@@ -193,3 +193,16 @@ def test_no_trade_explains_smallest_budget_change():
     assert _action({"contract": "NIFTY X CE", "entry": 100, "lots": 2, "lot_size": 75, "strategy": "BUY_CE"}) == \
         "BUY 2 lots (150 qty) NIFTY X CE @ ₹100"
     assert _action({"contract": "S", "entry": 5, "lots": 1, "lot_size": 75, "strategy": "BEAR_CALL_SPREAD"}).startswith("SELL 1 lot")
+
+
+def test_chart_pattern_setups_do_not_peek_ahead():
+    from app.engine.patterns import candle_patterns, chart_patterns, describe, pattern_match
+    _, _, _, candles, _ = _demo_inputs()
+    cut = len(candles) - 60
+    for fn in (chart_patterns, candle_patterns):
+        full, part = fn(candles), fn(candles.iloc[:cut].reset_index(drop=True))
+        assert (full[0][:cut - 5] == part[0][:cut - 5]).all() and (full[1][:cut - 5] == part[1][:cut - 5]).all()
+    full, part = pattern_match(candles, 3), pattern_match(candles.iloc[:cut].reset_index(drop=True), 3)
+    assert (full[0][:cut] == part[0][:cut]).all() and (full[1][:cut] == part[1][:cut]).all()
+    d = describe(candles, 3)
+    assert d["test_id"] == "context.patterns" and d["label"]
