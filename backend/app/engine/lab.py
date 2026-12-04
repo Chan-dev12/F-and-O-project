@@ -1,6 +1,6 @@
 """The strategy lab: every test Agent 1 relies on, computed by code (never by the LLM).
 
-For each underlying it backtests all six setups in both directions, labels each one
+For each underlying it backtests every setup (including the chart-pattern ones) in both directions, labels each one
 (working / weak / not working), runs the context tests and the similar-days check, then tests
 each option contract that passed the budget filter. The flat metric map lets the verifier
 check every number an agent cites.
@@ -22,6 +22,7 @@ from .budget import BudgetResult
 from .oi import analyze_oi
 from .option_tests import contract_score, contract_tests, futures_tests, implied_move
 from .spreads import spread_score, spread_tests
+from .patterns import describe as describe_patterns
 from .setups import SETUP_INFO, SETUPS, strategy_verdict
 
 Emit = Callable[[dict], None]
@@ -34,7 +35,7 @@ def backtest_all(df: pd.DataFrame, hold: int, emit: Emit | None = None, symbol: 
     split = int(len(df) * 0.7)
     rows = []
     for name, fn in SETUPS.items():
-        long_sig, short_sig = fn(df)
+        long_sig, short_sig = fn(df, hold) if getattr(fn, "needs_hold", False) else fn(df)
         for direction, sig in ((1, long_sig), (-1, short_sig)):
             res = run_backtest(o, h, l, c, a, sig, direction, hold)
             m = summarize(res.trades, split)
@@ -62,6 +63,7 @@ def analyze_underlying(symbol: str, df: pd.DataFrame, index_df: pd.DataFrame | N
         "gaps": ctx.gap_risk(df),
         "relative": ctx.relative_strength(df, index_df) if symbol != "NIFTY" else
         {"test_id": "context.relative", "label": "n/a", "ret20_pct": 0.0, "index_ret20_pct": 0.0, "rs20_pct": 0.0},
+        "patterns": describe_patterns(df, hold),
     }
     similar = ctx.similar_days(df, hold)
     if emit:

@@ -15,7 +15,7 @@ from datetime import date
 import pandas as pd
 
 from ..config import Settings
-from ..market.base import ChainSnapshot, Contract, MarketData
+from ..market.base import ChainSnapshot, Contract, MarketData, market_open
 from . import indicators as ind
 from .sizing import Budget, size_option_buy, size_position
 from .spreads import build_spread_fits
@@ -125,7 +125,8 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
                     res.rejects["delta outside band"] += 1
                     continue
                 oi_lots, vol_lots = q.oi / c.lot_size, q.volume / c.lot_size
-                if oi_lots < s.min_oi_lots or vol_lots < s.min_volume_lots:
+                quiet = vol_lots == 0 and not market_open()  # no trades yet today (pre-open / weekend): OI decides
+                if oi_lots < s.min_oi_lots or (vol_lots < s.min_volume_lots and not quiet):
                     res.rejects["illiquid (OI/volume)"] += 1
                     continue
                 if q.spread_pct > s.max_spread_pct:
@@ -143,6 +144,7 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
                     "lot_size": c.lot_size, "entry_price": round(entry, 2), "bid": q.bid, "ask": q.ask, "ltp": q.ltp,
                     "iv": q.iv, "delta": q.delta, "theta": q.theta, "oi_lots": round(oi_lots, 1),
                     "volume_lots": round(vol_lots, 1), "spread_pct": round(q.spread_pct, 2),
+                    "after_hours": not (q.bid > 0 and q.ask > 0),
                     "cost_per_lot": round(entry * c.lot_size, 2), "risk_per_lot": round((entry - stop) * c.lot_size, 2),
                     "stop": round(stop, 2), "target": round(entry + (inp.target_r or s.target_r) * (entry - stop), 2), **sz,
                 })

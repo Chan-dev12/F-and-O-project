@@ -447,3 +447,18 @@ h3 { font-size: 15.5px; line-height: 1.35; }
 .call.wait .tag { background: #f5b301; color: #1b1b1b; }
 .no-trade { margin-top: 10px; }
 .no-trade p { margin: 6px 0; }
+
+/* Analyze a call */
+.analyze-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 12px; }
+@media (max-width: 720px) { .analyze-row { grid-template-columns: 1fr 1fr; } }
+.warn-strip { margin-bottom: 12px; border-color: var(--amber); background: var(--amber-soft); font-weight: 600; }
+.analyst { margin: 12px 0; line-height: 1.55; white-space: pre-wrap; }
+.call-card.verdict-skip { border-color: var(--loss); }
+.call-card.verdict-wait { border-color: var(--amber); }
+.reasons { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.reasons li b { display: inline-block; min-width: 44px; }
+ul.plain { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 8px; }
+dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+dl.kv dt { color: var(--text-2); font-size: 13px; }
+dl.kv dd { margin: 0; }
+.chip.bad { color: var(--loss); background: var(--loss-soft, rgba(220, 38, 38, 0.1)); }

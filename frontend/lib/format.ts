@@ -84,6 +84,9 @@ export function setupLabel(id?: string | null) {
     macd_trend: "MACD with trend filter",
     supertrend_flip: "Supertrend flip",
     squeeze_breakout: "Bollinger squeeze breakout",
+    chart_patterns: "Classic chart patterns",
+    candle_patterns: "Reversal candles",
+    pattern_match: "Look-alike past charts",
   };
   return `${names[name] || name} (${dir})`;
 }

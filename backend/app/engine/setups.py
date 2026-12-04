@@ -1,4 +1,4 @@
-"""The six entry setups Agent 1 tests on every underlying (each in both directions)."""
+"""The entry setups Agent 1 tests on every underlying (each in both directions)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from . import indicators as ind
+from .patterns import candle_patterns, chart_patterns, pattern_match
 
 SETUP_INFO: dict[str, dict] = {
     "ema_cross": {
@@ -46,6 +47,24 @@ SETUP_INFO: dict[str, dict] = {
         "use": "Quiet markets often come before big moves. Useful before events, but the first break can be a fake-out.",
         "rules": "Squeeze = band width within 10% of its 120-day low in the last 5 days. Same entry, stop and target rules as the others.",
     },
+    "chart_patterns": {
+        "name": "Classic chart patterns", "family": "chart pattern",
+        "what": "Finds double bottoms / double tops and (inverse) head and shoulders from the stock's swing highs and lows, and trades the close through the neckline.",
+        "use": "Catching a reversal once the pattern is confirmed. Tested on this stock's own past chart, so you see how often its patterns actually worked.",
+        "rules": "Swing point = highest/lowest of 11 bars, counted only after 5 bars confirm it. Lows (or highs) within 3%; neckline break within 20 bars. Same entry, stop and target rules as the others.",
+    },
+    "candle_patterns": {
+        "name": "Reversal candles", "family": "chart pattern",
+        "what": "Bullish engulfing or hammer after a 2%+ five-day pullback (buy); bearish engulfing or shooting star after a 2%+ rally (short).",
+        "use": "Short-term turning points after a quick move. Single candles are noisy, so only the stock's own track record decides if they count.",
+        "rules": "Signal at the close of the pattern candle, entry at next open, stop 1.5x ATR, target 2x the risk.",
+    },
+    "pattern_match": {
+        "name": "Look-alike past charts", "family": "chart pattern",
+        "what": "Compares the shape of the last 20 closes with every earlier 20-day stretch of this stock and finds the closest look-alikes (correlation 0.8 or more).",
+        "use": "\"This chart has happened before\": buys when at least 65% of the look-alikes rose over your holding period, shorts when at most 35% did.",
+        "rules": "Needs 8+ look-alikes from at least 250 earlier bars; only past windows whose outcome was already known are used (no peeking).",
+    },
 }
 
 # Plain-English help for every other test, shown behind the (i) buttons in the UI.
@@ -58,6 +77,8 @@ TEST_INFO: dict[str, dict] = {
                      "use": "Overnight gaps can jump straight past your stop when you hold positions overnight."},
     "context.relative": {"name": "Relative strength", "what": "The stock's 20-day return minus Nifty's 20-day return.",
                          "use": "Buying a stock that is beating the index (or shorting one that lags) adds a tailwind."},
+    "context.patterns": {"name": "Chart patterns now", "what": "Any double bottom/top or head and shoulders breakout in the last 10 days, a reversal candle in the last 3 days, and what the closest look-alike past charts did next.",
+                         "use": "Reads today's chart the way a chartist would, but backed by this stock's own history."},
     "similar_days": {"name": "Similar past days", "what": "Finds the 25 past days that looked most like today (trend, RSI, volatility, distance from the 20-day high) and shows what happened next.",
                      "use": "A quick history check: did similar situations usually go up or down over your holding period?"},
     "option.implied_move": {"name": "Implied vs historical move", "what": "The move the ATM straddle is pricing in by expiry, compared with the stock's real moves over the same number of days.",
@@ -138,4 +159,7 @@ SETUPS: dict[str, Callable[[pd.DataFrame], tuple[np.ndarray, np.ndarray]]] = {
     "macd_trend": macd_trend,
     "supertrend_flip": supertrend_flip,
     "squeeze_breakout": squeeze_breakout,
+    "chart_patterns": chart_patterns,
+    "candle_patterns": candle_patterns,
+    "pattern_match": pattern_match,
 }
