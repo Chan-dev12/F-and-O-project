@@ -26,6 +26,10 @@ def test_parse_query_variants():
     p = parse_query("RELIANCE 1400 put 30 dec")
     assert (p["symbol"], p["strike"], p["kind"], p["day"], p["month"]) == ("RELIANCE", 1400.0, "PE", 30, 12)
     assert parse_query("banknifty call")["strike"] is None
+    p = parse_query("NIFTY29DEC2627250CE.")  # Angel One trading symbol, pasted with a full stop
+    assert (p["symbol"], p["strike"], p["kind"], p["expiry"]) == ("NIFTY", 27250.0, "CE", "2026-12-29")
+    p = parse_query("banknifty30dec2652000pe")
+    assert (p["symbol"], p["strike"], p["kind"]) == ("BANKNIFTY", 52000.0, "PE")
 
 
 def test_analyze_call_gives_a_full_plan(client):

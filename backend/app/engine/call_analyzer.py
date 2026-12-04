@@ -36,6 +36,17 @@ class AnalyzeError(ValueError):
 def parse_query(q: str) -> dict:
     """'nifty 24500 ce 30 dec' -> {symbol, strike, kind, day, month}. Missing parts are None."""
     out: dict = {"symbol": None, "strike": None, "kind": None, "day": None, "month": None, "expiry": None}
+    # Broker format, all joined: NIFTY29DEC2627250CE  (symbol, day, month, 2-digit year, strike, CE/PE)
+    compact = re.sub(r"[^A-Z0-9&\-]", "", (q or "").upper())
+    m = re.fullmatch(r"([A-Z&\-]+?)(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})(\d+(?:\.\d+)?)(CE|PE)", compact)
+    if m:
+        sym, dd, mon, yy, strike, kind = m.groups()
+        try:
+            exp = date(2000 + int(yy), MONTHS[mon], int(dd))
+        except ValueError:
+            exp = None
+        return {**out, "symbol": sym, "strike": float(strike), "kind": kind, "day": int(dd), "month": MONTHS[mon],
+                "expiry": exp.isoformat() if exp else None}
     toks = re.findall(r"\d{4}-\d{2}-\d{2}|[A-Za-z&\-]+|\d+(?:\.\d+)?", (q or "").upper())
     for t in toks:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", t):
