@@ -70,9 +70,14 @@ def verify(thesis: Thesis, candidate: dict, flat: dict[str, float], inputs: dict
         return out
     direction = DIRECTION_FOR[strategy]
     setup = next((r for r in candidate["report"]["setups"] if r["test_id"] == thesis.setup_id), None)
-    if setup is None or not setup["signal_active"]:
+    rep = candidate["report"]
+    watch_ids = {b["test_id"] for b in (rep.get("best_long"), rep.get("best_short")) if b and b.get("watch")}
+    if setup is None or (not setup["signal_active"] and setup["test_id"] not in watch_ids):
         out["notes"].append(f"Setup {thesis.setup_id} is not an active strategy today.")
         return out
+    if not setup["signal_active"]:
+        out["watch"] = True
+        out["notes"].append(f"{setup['test_id']} has not fired yet: this is a conditional call (wait for the signal).")
     if setup["direction"] != direction:
         out["notes"].append(f"Setup {setup['test_id']} points {setup['direction']} but {strategy} is {direction}.")
         return out

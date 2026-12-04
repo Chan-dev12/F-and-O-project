@@ -3,7 +3,7 @@
 import { use, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, openStream, post } from "@/lib/api";
-import { pct, pctRaw, price, rMult, rupees, setupLabel, signedRupees, strategyLabel, strategySign } from "@/lib/format";
+import { clock, pct, pctRaw, price, rMult, rupees, setupLabel, signedRupees, strategyLabel, strategySign } from "@/lib/format";
 import BudgetFields, { Budget, budgetError } from "@/components/BudgetFields";
 import Info, { InfoText, VerdictChip } from "@/components/Info";
 import TradeDialog from "@/components/TradeDialog";
@@ -38,10 +38,11 @@ type S = {
   error: string;
   lastId: number;
   inputs: any;
+  noTrade: any;
 };
 
 const init: S = { status: "running", stage: "data", doneStages: [], funnel: null, budgets: {}, tests: {}, context: {}, options: {},
-  candidates: [], turns: [], results: [], paused: null, error: "", lastId: 0, inputs: null };
+  candidates: [], turns: [], results: [], paused: null, error: "", lastId: 0, inputs: null, noTrade: null };
 
 function describeBudget(c: Record<string, any>) {
   const parts: string[] = [];
@@ -94,6 +95,7 @@ function reducer(s: S, ev: { name: string; data: any }): S {
     case "lessons": { const i = ensure("doubt"); upd(i, { lessons: p.items }); return { ...next, turns }; }
     case "qa_question": turns.push({ id: ++seq, kind: "you", text: p.question, open: false }); return { ...next, turns };
     case "qa_answer": { const i = ensure("answer"); upd(i, { open: false, data: p.item }); return { ...next, turns }; }
+    case "no_trade": return { ...next, noTrade: p };
     case "verdict": return { ...next, results: [...s.results, p.data], stage: "verdict", turns };
     case "paused": return { ...next, status: "paused", paused: p.payload };
     case "resumed": return { ...next, status: "running", paused: null };
@@ -159,7 +161,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
           <div className="funnel" aria-label="What the filter found">
             <span><b className="num">{s.funnel.examined ?? 0}</b>contracts checked</span>
             <span><b className="num">{s.funnel.fitting ?? 0}</b>fit your budget</span>
-            <span><b className="num">{s.funnel.with_signal ?? 0}</b>with a live signal</span>
+            <span><b className="num">{s.funnel.with_signal ?? 0}</b>with a working strategy</span>
             <span><b className="num">{s.funnel.debated ?? 0}</b>debated</span>
           </div>
         )}
@@ -181,13 +183,9 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
 
       {s.status === "failed" && <div className="panel" role="alert"><h3>The run stopped</h3><p>{s.error || run?.error}</p></div>}
 
-      <div className="grid-2">
-        <div className="stack">
-          <StrategyPanel symbols={symbols} s={s} meta={meta} />
-          <BudgetPanel budgets={s.budgets} />
-        </div>
-        <div>
-          <section className="panel">
+      <YourCall results={s.results} noTrade={s.noTrade} status={s.status} inputs={inputs} />
+
+      <section className="panel">
             <div className="panel-title">
               <h2>Transcript</h2>
               <span className="small">{s.status === "running" ? "Live" : s.status === "paused" ? "Paused" : s.status === "pausing" ? "Pausing at the next turn" : "Closed"}</span>
@@ -195,7 +193,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
             {s.turns.length === 0 && (
               <p className="empty">
                 {s.candidates.length === 0 && s.status === "completed"
-                  ? "No strategy had a live signal that fits your budget today. That is a valid answer: no trade is better than a forced one."
+                  ? (s.noTrade?.reason || "Nothing was debated today. See the panel above for what would let a trade in.")
                   : "The agents speak once the strategy tests finish."}
               </p>
             )}
@@ -204,8 +202,11 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
               {s.results.map((r) => <Seal key={r.decision_id} r={r} quotes={quotes} />)}
             </div>
             {(s.status === "running" || s.status === "paused" || s.status === "pausing") && <AskBar id={id} s={s} />}
-          </section>
-        </div>
+      </section>
+
+      <div className="grid-2">
+        <StrategyPanel symbols={symbols} s={s} meta={meta} />
+        <BudgetPanel budgets={s.budgets} />
       </div>
     </>
   );
@@ -392,7 +393,7 @@ function TurnView({ t }: { t: Turn }) {
             Saw live: {Object.values<any>(t.live).map((q) => (
               <span key={q.name} className="num">{q.name} {price(q.ltp)}</span>
             ))}
-            <span>at {new Date(Object.values<any>(t.live)[0].ts).toLocaleTimeString("en-IN")}</span>
+            <span>at {clock(Object.values<any>(t.live)[0].ts)}</span>
           </div>
         )}
         {t.verify && <VerifyView v={t.verify} />}
@@ -554,6 +555,78 @@ function LiveMeter({ r, live }: { r: any; live: number | null | undefined }) {
         <span className="small"> · {rupees(Math.max(toStop, 0))} of room before the stop · {rupees(Math.max(toTarget, 0))} more to the target</span>
       </div>
     </div>
+  );
+}
+
+function callLine(r: any): string {
+  if (r.action) return r.action;
+  if (!r.contract) return "";
+  return `${strategyLabel(r.strategy)} ${r.lots ?? 1} × ${r.lot_size ?? 1} ${r.contract} @ ${price(r.entry)}`;
+}
+
+function YourCall({ results, noTrade, status, inputs }: { results: any[]; noTrade: any; status: string; inputs: any }) {
+  const done = status === "completed";
+  if (!results.length && !noTrade) {
+    if (!done) return null;
+    return (
+      <section className="panel call-card" aria-label="Your call">
+        <h2>Your call</h2>
+        <p>No trade today. Nothing reached the debate.</p>
+      </section>
+    );
+  }
+  const order = { TAKE: 0, WAIT: 1, SKIP: 2, NO_SETUP: 3 } as Record<string, number>;
+  const rows = [...results].sort((a, b) => (order[a.decision] ?? 9) - (order[b.decision] ?? 9));
+  const c = noTrade?.closest;
+  return (
+    <section className="panel call-card" aria-label="Your call">
+      <div className="panel-title">
+        <h2>Your call</h2>
+        <span className="small">{done ? "Final" : "Updating as each debate ends"}</span>
+      </div>
+      {rows.length > 0 && (
+        <ul className="calls">
+          {rows.map((r) => (
+            <li key={r.decision_id} className={`call ${String(r.decision).toLowerCase()}`}>
+              <span className="tag">{r.decision === "NO_SETUP" ? "NO TRADE" : r.decision}</span>
+              <div>
+                {r.decision === "TAKE" && r.contract && <b>{callLine(r)}</b>}
+                {r.decision === "WAIT" && r.contract && (
+                  <>
+                    <b>If triggered: {callLine(r)}</b>
+                    {r.wait_trigger && <div className="small">Trigger: {r.wait_trigger}</div>}
+                  </>
+                )}
+                {(r.decision === "SKIP" || r.decision === "NO_SETUP" || !r.contract) && (
+                  <b>{r.symbol}: no trade{r.contract ? ` (rejected ${callLine(r)})` : ""}</b>
+                )}
+                {r.contract && r.decision !== "NO_SETUP" && (
+                  <div className="small num">
+                    Stop {price(r.stop)} · Target {price(r.target)} · Max loss {rupees(r.max_loss)}
+                    {r.time_stop_days ? ` · Exit within ${r.time_stop_days} days` : ""}
+                  </div>
+                )}
+                {(r.decision === "SKIP" || r.decision === "NO_SETUP") && (r.top_risk || r.summary) && (
+                  <div className="small">{r.top_risk || r.summary}</div>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {noTrade && (
+        <div className="no-trade">
+          <p><b>No trade today.</b> {noTrade.reason}</p>
+          {c && (
+            <p className="small">
+              Closest idea: {c.trading_symbol} at {price(c.entry)} ({c.lot_size} qty per lot) costs {rupees(c.cost_per_lot)} and risks {rupees(c.risk_per_lot)} per lot
+              {noTrade.need_risk_pct ? `. With your capital${inputs?.capital ? ` of ${rupees(inputs.capital)}` : ""}, it needs a max loss of about ${noTrade.need_risk_pct}% per trade` : ""}.
+              {" "}You can raise it with “Edit budget” above or start a new run; only do that if you can really afford that loss.
+            </p>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

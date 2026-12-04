@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, post, setToken } from "@/lib/api";
 import { useDesk } from "@/components/Shell";
+import { saveTimePrefs, timePrefs, TIME_DEFAULTS, type TimePrefs } from "@/lib/format";
 
 export default function MySettings() {
   const { health } = useDesk();
@@ -71,6 +72,7 @@ export default function MySettings() {
       </div>
       <div className="grid-2">
         <div className="stack">
+          <TimeSettings onSaved={() => { say("Time settings saved."); reload(); }} />
           <section className="panel">
             <h2>Angel One account</h2>
             <p className="small">
@@ -128,5 +130,51 @@ export default function MySettings() {
       </div>
       {toast && <div className="toast" role="status">{toast}</div>}
     </>
+  );
+}
+
+const ZONES: [string, string][] = [
+  ["Asia/Kolkata", "India (IST, UTC+5:30)"],
+  ["device", "This device's time zone"],
+  ["UTC", "UTC"],
+  ["Asia/Dubai", "Dubai (UTC+4)"],
+  ["Asia/Singapore", "Singapore (UTC+8)"],
+  ["Europe/London", "London"],
+  ["America/New_York", "New York"],
+];
+
+function TimeSettings({ onSaved }: { onSaved: () => void }) {
+  const [p, setP] = useState<TimePrefs>(TIME_DEFAULTS);
+  const [now, setNow] = useState(new Date());
+  useEffect(() => { setP(timePrefs()); }, []);
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
+  const preview = (() => {
+    const tz = p.tz === "device" ? undefined : p.tz;
+    try { return now.toLocaleString("en-IN", { timeZone: tz, hour12: p.hour12, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
+    catch { return now.toString(); }
+  })();
+  return (
+    <section className="panel">
+      <h2>Time and clock</h2>
+      <p className="small">Every time in the app (debates, journal, news, alerts, live prices) is shown in this time zone. Market hours always follow IST.</p>
+      <div className="field">
+        <label htmlFor="tz">Time zone</label>
+        <select id="tz" className="input" value={p.tz} onChange={(e) => setP({ ...p, tz: e.target.value })}>
+          {ZONES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select>
+      </div>
+      <div className="field">
+        <label htmlFor="clk">Clock</label>
+        <select id="clk" className="input" value={p.hour12 ? "12" : "24"} onChange={(e) => setP({ ...p, hour12: e.target.value === "12" })}>
+          <option value="12">12-hour (10:30 pm)</option>
+          <option value="24">24-hour (22:30)</option>
+        </select>
+      </div>
+      <p className="small">Preview, right now: <b className="num">{preview}</b></p>
+      <div className="actions">
+        <button className="btn primary" onClick={() => { saveTimePrefs(p); onSaved(); }}>Save</button>
+        <button className="btn ghost" onClick={() => { setP(TIME_DEFAULTS); saveTimePrefs(TIME_DEFAULTS); onSaved(); }}>Reset to IST</button>
+      </div>
+    </section>
   );
 }

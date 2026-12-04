@@ -32,16 +32,24 @@ export default function Desk() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const ready = !!health;
   useEffect(() => {
-    if (!health) return;
+    if (!ready) return;
     api<Meta>("/meta")
       .then((m) => {
         setMeta(m);
-        setForm({ target_r: m.rules?.target_r ?? 2, ...m.defaults, universe: m.universe.join(", ") });
+        // keep what you typed: a saved draft wins over the defaults, and the form is filled only once
+        let draft: any = null;
+        try { draft = JSON.parse(localStorage.getItem("desk.form") || "null"); } catch { /* ignore */ }
+        setForm((f: any) => f ?? { target_r: m.rules?.target_r ?? 2, ...m.defaults, universe: m.universe.join(", "), ...(draft || {}) });
       })
       .catch((e) => setErr(e.message));
     api<RunRow[]>("/runs?limit=12").then(setRuns).catch(() => {});
-  }, [health]);
+  }, [ready]);
+
+  useEffect(() => {
+    if (form) try { localStorage.setItem("desk.form", JSON.stringify(form)); } catch { /* ignore */ }
+  }, [form]);
 
   const set = (k: string, v: any) => setForm((f: any) => ({ ...f, [k]: v }));
 

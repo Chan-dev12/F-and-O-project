@@ -59,6 +59,12 @@ class ChatIn(BaseModel):
     run_id: str | None = Field(default=None, max_length=32)
 
 
+def _ist(dt):
+    from datetime import timezone
+    from ..market.base import IST
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(IST)
+
+
 def _fmt(x, nd=2):
     if x is None:
         return "-"
@@ -94,7 +100,7 @@ def build_context(question: str, page: str | None, run_id: str | None, user_id: 
             run = db.scalars(select(Run).where(Run.user_id == user_id).order_by(Run.created_at.desc()).limit(1)).first()
         if run:
             inp = run.inputs or {}
-            lines.append(f"Debate {run.id} ({run.status}, {run.created_at:%d %b %H:%M}): capital Rs {_fmt(inp.get('capital'), 0)}, "
+            lines.append(f"Debate {run.id} ({run.status}, {_ist(run.created_at):%d %b %H:%M} IST): capital Rs {_fmt(inp.get('capital'), 0)}, "
                          f"risk {inp.get('risk_pct')}% per trade, hold {inp.get('hold_days')} days")
             for d in db.scalars(select(Decision).where(Decision.run_id == run.id)).all()[:8]:
                 v = d.verdict or {}

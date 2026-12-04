@@ -74,6 +74,18 @@ def analyze_underlying(symbol: str, df: pd.DataFrame, index_df: pd.DataFrame | N
             return None
         return max(cands, key=lambda s: (GRADE_POINTS[s["grade"]], s["oos_avg_r"]))
 
+    def watch(direction: str) -> dict | None:
+        # No setup fired today: the best strategy that has historically worked here becomes a
+        # conditional ("watch") idea, so the debate still ends with a concrete, triggered call.
+        cands = [s for s in setups if s["direction"] == direction and s["verdict"] in ("working", "weak")
+                 and s["oos_avg_r"] > 0]
+        if not cands:
+            return None
+        return {**max(cands, key=lambda s: (s["verdict"] == "working", GRADE_POINTS[s["grade"]], s["oos_avg_r"])),
+                "watch": True}
+
+    mode = "active" if active else "watch"
+    pick = best if active else watch
     verdicts = {v: sum(1 for s in setups if s["verdict"] == v) for v in ("working", "weak", "not working", "not enough trades")}
     return {
         "symbol": symbol,
@@ -87,8 +99,9 @@ def analyze_underlying(symbol: str, df: pd.DataFrame, index_df: pd.DataFrame | N
         "tests_run": len(setups) + len(context) + 1,
         "verdict_counts": verdicts,
         "active": [s["test_id"] for s in active],
-        "best_long": best("long"),
-        "best_short": best("short"),
+        "mode": mode,
+        "best_long": pick("long"),
+        "best_short": pick("short"),
     }
 
 
@@ -149,6 +162,8 @@ def candidate_score(report: dict, options: dict) -> float:
     if top["verdict"] not in ("working", "weak"):
         return -99.0
     score = GRADE_POINTS[top["grade"]] + float(np.clip(top["oos_avg_r"] * 2, -2, 2))
+    if top.get("watch"):
+        score -= 2.0  # conditional idea: always ranks below a setup that fired today
     agree = sum(1 for sid in report["active"] if sid.endswith(top["direction"]))
     score += 0.3 * (agree - 1)
     sim = report["similar_days"]
