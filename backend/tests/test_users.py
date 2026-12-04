@@ -93,3 +93,13 @@ def test_broker_keys_are_encrypted_and_switch_the_account(client):
     assert client.put("/me/settings", headers=devi, json={"telegram_chat_id": "12345", "orders_enabled": True}).status_code == 200
     assert client.delete("/me/broker", headers=devi).json()["user"]["has_angel_keys"] is False
     assert client.get("/auth/me", headers=devi).json()["broker"] == "paper"
+
+
+def test_status_flags_a_temporary_database_on_render(client, monkeypatch):
+    from app.config import get_settings
+    monkeypatch.setenv("RENDER", "true")
+    st = client.get("/auth/status").json()
+    assert st["database"] == ("postgres" if get_settings().is_postgres else "sqlite")
+    assert st["temporary_database"] is (not get_settings().is_postgres)
+    monkeypatch.delenv("RENDER")
+    assert client.get("/auth/status").json()["temporary_database"] is False

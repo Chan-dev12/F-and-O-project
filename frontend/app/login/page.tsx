@@ -5,7 +5,7 @@ import { API_URL, post, setToken } from "@/lib/api";
 import { Logo } from "@/components/Icons";
 
 export default function Login() {
-  const [status, setStatus] = useState<{ needs_setup: boolean; setup_needs_app_key: boolean } | null>(null);
+  const [status, setStatus] = useState<{ needs_setup: boolean; setup_needs_app_key: boolean; temporary_database?: boolean; admin_from_env?: boolean } | null>(null);
   const [form, setForm] = useState({ username: "", password: "", password2: "", app_key: "" });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,6 +42,14 @@ export default function Login() {
         <p className="small" style={{ marginTop: 0 }}>
           {setup ? "First time here: this account will manage the other users." : "Each person has their own debates, journal and Angel One account."}
         </p>
+        {status?.temporary_database && (
+          <div className="warn-strip panel small" role="alert" style={{ marginBottom: 12 }}>
+            <b>Users are erased on every redeploy.</b> The server keeps logins in a temporary file because{" "}
+            <code>DATABASE_URL</code> is not set to a Postgres database. In Render → Environment, add <code>DATABASE_URL</code>{" "}
+            (your Neon connection string) so users, debates and the journal are kept.
+            {!status.admin_from_env && <> Or, at least, add <code>ADMIN_USERNAME</code> and <code>ADMIN_PASSWORD</code> so the admin is recreated automatically.</>}
+          </div>
+        )}
         <div className="field"><label htmlFor="u">Username</label>
           <input id="u" className="input" autoComplete="username" value={form.username} onChange={(e) => set("username", e.target.value)} autoFocus /></div>
         <div className="field"><label htmlFor="p">Password</label>

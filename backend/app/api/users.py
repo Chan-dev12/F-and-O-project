@@ -49,7 +49,10 @@ def _session(u: User) -> dict:
 # ------------------------------------------------------------------ login
 @router.get("/auth/status")
 def status(db: Session = Depends(get_db)):
-    return {"needs_setup": A.needs_setup(db), "setup_needs_app_key": bool(get_settings().app_api_key)}
+    s = get_settings()
+    return {"needs_setup": A.needs_setup(db), "setup_needs_app_key": bool(s.app_api_key),
+            "database": "postgres" if s.is_postgres else "sqlite", "temporary_database": A.temporary_database(),
+            "admin_from_env": bool(s.admin_username and s.admin_password)}
 
 
 @router.post("/auth/setup")
