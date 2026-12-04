@@ -40,6 +40,7 @@ export const useDesk = () => useContext(DeskCtx);
 
 const NAV = [
   { href: "/", label: "Explore" },
+  { href: "/analyze", label: "Analyze a call" },
   { href: "/account", label: "Account" },
   { href: "/journal", label: "Journal" },
   { href: "/lessons", label: "Lessons" },
@@ -47,7 +48,7 @@ const NAV = [
   { href: "/calendar", label: "News & events" },
 ];
 
-function marketOpen(): boolean {
+export function marketOpen(): boolean {
   const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })
     .formatToParts(new Date());
   const get = (t: string) => parts.find((p) => p.type === t)?.value || "";

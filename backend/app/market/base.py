@@ -19,6 +19,16 @@ def today_ist() -> date:
     return now_ist().date()
 
 
+def market_open(now: datetime | None = None) -> bool:
+    """NSE cash/F&O session, 9:15 to 15:30 IST on weekdays (exchange holidays ignored)."""
+    n = (now or now_ist()).astimezone(IST)
+    mins = n.hour * 60 + n.minute
+    return n.weekday() < 5 and 555 <= mins < 930
+
+
+AFTER_HOURS_SPREAD = 1.0  # nominal bid-ask % used when the order book is empty because the market is shut
+
+
 def trading_days_between(start: date, end: date) -> int:
     """Weekdays strictly after `start` up to and including `end` (exchange holidays ignored)."""
     if end <= start:
@@ -74,6 +84,10 @@ class OptionQuote:
         m = self.mid
         if self.bid > 0 and self.ask > 0 and m > 0:
             return (self.ask - self.bid) / m * 100
+        if self.ltp > 0 and not market_open():
+            # After hours the order book is empty, which is not the same as an illiquid strike:
+            # judge it on OI/volume and the last traded price instead.
+            return AFTER_HOURS_SPREAD
         return 100.0
 
 

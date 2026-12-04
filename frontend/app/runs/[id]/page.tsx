@@ -8,7 +8,7 @@ import BudgetFields, { Budget, budgetError } from "@/components/BudgetFields";
 import Info, { InfoText, VerdictChip } from "@/components/Info";
 import TradeDialog from "@/components/TradeDialog";
 import OrderTicket from "@/components/OrderTicket";
-import { useDesk } from "@/components/Shell";
+import { useDesk, marketOpen } from "@/components/Shell";
 
 type Turn = {
   id: number;
@@ -166,6 +166,13 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
           </div>
         )}
       </div>
+
+      {!marketOpen() && (
+        <p className="panel warn-strip small">
+          Market is closed (NSE: 9:15 am – 3:30 pm, Mon–Fri). The debate still runs on last-session prices, but treat every entry as
+          a plan for the next open and re-check prices after 9:15.
+        </p>
+      )}
 
       {inputs && <BudgetBar id={id} inputs={inputs} status={s.status} meta={meta} />}
 
