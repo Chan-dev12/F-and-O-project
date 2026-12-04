@@ -26,7 +26,8 @@ from ..engine.budget import FilterInputs, run_budget_filter
 from ..engine.lab import analyze_underlying, candidate_score, flatten, option_report
 from ..market.base import IST, MarketData, now_ist, today_ist
 from ..market.live import LivePrices
-from ..models import CalendarEvent, Decision, IVHistory, Run
+from ..models import BudgetChange, CalendarEvent, Decision, IVHistory, Run, utcnow
+from ..news import news_for_symbol
 from ..learning import lessons as lessons_mod
 from ..learning.tags import events_in_window, trade_tags
 from . import prompts as P
@@ -138,6 +139,41 @@ def build_graph(svc: Services, checkpointer):
         emit({"type": "agent_error", "agent": agent, "message": str(exc)})
         return msg
 
+    def apply_budget(state: DebateState) -> dict:
+        """Applies budget edits made while the debate runs and re-sizes the current proposal."""
+        change = _pending_budget(state["run_id"])
+        if not change:
+            return {}
+        emit = _emit()
+        new = {**state["inputs"], **change}
+        with session_scope() as db:
+            run = db.get(Run, state["run_id"])
+            if run:
+                run.inputs = dict(new)
+        out: dict[str, Any] = {"inputs": new}
+        v = state.get("verified")
+        note = "The next turns use the new budget."
+        if v and v.get("thesis") and state.get("current") is not None and not state.get("verdict"):
+            cand = state["candidates"][state["current"]]
+            th = dict(v["thesis"])
+            if "target_r" in change and v.get("kind") != "SPREAD" and v.get("entry") and v.get("stop"):
+                th["target_price"] = round(v["entry"] + (v.get("sign") or 1) * new["target_r"] * abs(v["entry"] - v["stop"]), 2)
+            try:
+                thesis = Thesis(**{k: th[k] for k in Thesis.model_fields if k in th})
+                _, live = live_for(cand, emit, "budget")
+                v2 = verify(thesis, cand, flatten(cand), new, s, svc.md, live)
+                v2["underlying"] = cand["symbol"]
+                out["verified"] = v2
+                emit({"type": "verify", "data": {k: v2[k] for k in v2 if k != "thesis"}})
+                note = (f"{cand['symbol']} re-sized: {v2.get('lots', 0)} lot(s), max loss Rs {v2.get('max_loss') or 0:,.0f}."
+                        if v2.get("status") == "PROPOSE" else f"{cand['symbol']} no longer fits: " + "; ".join(v2.get("notes") or [])[:200])
+            except Exception as exc:  # keep the debate going even if re-sizing fails
+                note = f"Could not re-size the current proposal: {exc}"
+        if "hold_days" in change:
+            note += " Strategy tests keep the original holding period; start a new debate for a full re-test."
+        emit({"type": "budget_changed", "inputs": new, "changed": change, "note": note})
+        return out
+
     # ------------------------------------------------------------ nodes
     def prepare(state: DebateState) -> dict:
         emit = _emit()
@@ -146,7 +182,8 @@ def build_graph(svc: Services, checkpointer):
         fi = FilterInputs(capital=inp["capital"], risk_pct=inp["risk_pct"], tolerance_pct=inp["tolerance_pct"],
                           hold_days=inp["hold_days"], allow_index_options=inp["allow_index_options"],
                           allow_stock_options=inp["allow_stock_options"], allow_futures=inp["allow_futures"],
-                          allow_stocks=inp["allow_stocks"], allow_spreads=inp.get("allow_spreads", True))
+                          allow_stocks=inp["allow_stocks"], allow_spreads=inp.get("allow_spreads", True),
+                          target_r=inp.get("target_r"))
         symbols = inp["universe"]
         emit({"type": "stage", "stage": "data", "status": "start", "detail": f"Loading {len(symbols)} symbols"})
         contracts = svc.md.contracts(symbols)
@@ -197,12 +234,13 @@ def build_graph(svc: Services, checkpointer):
                     break
             iv_hist = _log_iv(sym, atm_iv)
             rep = analyze_underlying(sym, candles, index_df, inp["hold_days"], emit, iv_hist, atm_iv)
-            opts = option_report(rep, br, candles, today, s, inp["hold_days"], emit, buildup.get(sym))
+            opts = option_report(rep, br, candles, today, s, inp["hold_days"], emit, buildup.get(sym), inp.get("target_r"))
             score = candidate_score(rep, opts)
             used = {t["instrument_key"] for t in opts["contracts"] + opts["futures"] + opts["spreads"]}
             fits = [f for f in br.fits if f["instrument_key"] in used]
             cand = {"symbol": sym, "underlying_key": key, "spot": br.spot, "report": rep, "options": opts,
                     "fits": fits, "score": score, "events": _events_for(sym, inp["hold_days"]),
+                    "news": _news_for(sym, s.news_lookback_hours),
                     "snapshot_prices": {f["instrument_key"]: f["entry_price"] for f in fits} | {key: br.spot},
                     "snapshot_ts": now_ist().isoformat(timespec="seconds")}
             if score > -99:
@@ -231,6 +269,7 @@ def build_graph(svc: Services, checkpointer):
                 "review_pending": False, "pausing": False, "pre_mortem": ""}
 
     def check_pause(state: DebateState) -> dict:
+        upd = apply_budget(state)
         requested = False
         with session_scope() as db:
             run = db.get(Run, state["run_id"])
@@ -238,7 +277,7 @@ def build_graph(svc: Services, checkpointer):
                 run.pause_requested = False
                 requested = True
         review = state.get("review_pending") and state.get("resume_to") == "risk_gate"
-        return {"pausing": bool(requested or review)}
+        return {**upd, "pausing": bool(requested or review)}
 
     def pause_gate(state: DebateState) -> dict:
         cand = state["candidates"][state["current"]]
@@ -249,6 +288,8 @@ def build_graph(svc: Services, checkpointer):
                           "message": "Paused. Ask the agents a question, or continue."})
         if isinstance(resp, dict) and resp.get("action") == "ask" and (resp.get("question") or "").strip():
             return {"pause_action": "ask", "pending_question": resp["question"].strip()[:500]}
+        if isinstance(resp, dict) and resp.get("action") == "budget":
+            return {"pause_action": "budget"}
         return {"pause_action": "continue", "pausing": False, "review_pending": False}
 
     def answer(state: DebateState) -> dict:
@@ -427,14 +468,21 @@ def build_graph(svc: Services, checkpointer):
     for name, fn in [("prepare", prepare), ("next_candidate", next_candidate), ("check_pause", check_pause),
                      ("pause_gate", pause_gate), ("answer", answer), ("decision_maker", decision_maker),
                      ("betrayer", betrayer), ("rebuttal", rebuttal), ("debate_done", debate_done),
-                     ("risk_gate", risk_gate), ("judge", judge), ("record", record)]:
+                     ("risk_gate", risk_gate), ("judge", judge), ("record", record), ("apply_budget", apply_budget)]:
         g.add_node(name, fn)
     g.add_edge(START, "prepare")
     g.add_edge("prepare", "next_candidate")
     g.add_conditional_edges("next_candidate", lambda st: END if st.get("current") is None else "check_pause")
-    g.add_conditional_edges("check_pause", lambda st: "pause_gate" if st.get("pausing") else st["resume_to"])
-    g.add_conditional_edges("pause_gate", lambda st: "answer" if st.get("pause_action") == "ask" else st["resume_to"])
+    def resume_target(st: DebateState) -> str:
+        v = st.get("verified")  # a budget edit can make the current proposal stop fitting
+        if v is not None and v.get("status") != "PROPOSE" and st["resume_to"] in ("betrayer", "risk_gate"):
+            return "record"
+        return st["resume_to"]
+
+    g.add_conditional_edges("check_pause", lambda st: "pause_gate" if st.get("pausing") else resume_target(st))
+    g.add_conditional_edges("pause_gate", lambda st: {"ask": "answer", "budget": "apply_budget"}.get(st.get("pause_action") or "", resume_target(st)))
     g.add_edge("answer", "pause_gate")
+    g.add_edge("apply_budget", "pause_gate")
     g.add_conditional_edges("decision_maker",
                             lambda st: "check_pause" if (st.get("verified") or {}).get("status") == "PROPOSE" else "record")
     g.add_conditional_edges("betrayer",
@@ -445,6 +493,27 @@ def build_graph(svc: Services, checkpointer):
     g.add_edge("judge", "record")
     g.add_edge("record", "next_candidate")
     return g.compile(checkpointer=checkpointer)
+
+
+def _pending_budget(run_id: str) -> dict | None:
+    with session_scope() as db:
+        rows = db.scalars(select(BudgetChange).where(BudgetChange.run_id == run_id, BudgetChange.applied_at.is_(None))
+                          .order_by(BudgetChange.id)).all()
+        if not rows:
+            return None
+        merged: dict = {}
+        for r in rows:
+            merged.update(r.inputs or {})
+            r.applied_at = utcnow()
+        return merged
+
+
+def _news_for(symbol: str, hours: int) -> list[dict]:
+    try:
+        return news_for_symbol(symbol, hours)
+    except Exception as exc:  # news is context, never a reason to fail a debate
+        log.info("news unavailable for %s: %s", symbol, exc)
+        return []
 
 
 def _log_iv(symbol: str, atm_iv: float | None) -> list[float]:

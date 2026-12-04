@@ -124,7 +124,7 @@ Render's free Postgres is deleted after 30 days, so use Neon instead.
    `postgresql://neondb_owner:XXXX@ep-cool-name-123456.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`
 4. That string becomes `DATABASE_URL` on Render. **You don't create any tables yourself.** On first start the
    backend creates its tables (`runs`, `run_events`, `decisions`, `trades`, `lessons`, `calendar_events`,
-   `weekly_reports`, `iv_history`, `alerts`, `broker_orders`) plus LangGraph's checkpoint tables, which make paused debates survive restarts.
+   `weekly_reports`, `iv_history`, `alerts`, `broker_orders`, `news_items`, `budget_changes`) plus LangGraph's checkpoint tables, which make paused debates survive restarts.
 
 ### Access the database
 - **In the browser:** Neon dashboard, then **SQL Editor**.
@@ -201,6 +201,8 @@ The Hobby plan is for personal, non-commercial use, which fits a personal tradin
 | Orders | `api/orders.py`, `components/OrderTicket.tsx` | Preview (legs, margin, re-run risk gate, entry zone, market hours) → typed confirmation → LIMIT orders (+ GTT stop). Paper mode records paper orders. |
 | Trade manager | `manager.py`, `notify.py` | Every 30 s: stop, target, +1R trail-to-breakeven, time stop, WAIT triggers, daily loss. Alerts in the app and on Telegram; paper trades are closed automatically, real trades only alerted. |
 | Account | `api/account.py`, `engine/portfolio.py`, `app/account` | Funds, day P&L vs lock, portfolio heat, Greeks by underlying, positions, holdings, orders. |
+| News | `news.py`, `api/news.py`, News & events page | Every 30 minutes (06:00-23:00 IST) searches Google News RSS for India, world and your symbols; Gemini (or keyword rules) rates each headline's impact, direction, symbols and any scheduled date. Dated events go into the calendar, recent high/medium headlines go to the agents, and high-impact news touching an open trade raises an alert. Headlines and links only. |
+| Budget edits | `POST /runs/{id}/budget`, `graph.py` (`apply_budget`) | Change capital, max loss, target, stretch or holding period while the debate runs. Applied before the next agent turn (at once when paused); the current proposal is re-sized, and if it no longer fits it ends as "No trade". Finished debates re-run with the new budget. |
 | Assistant | `api/assistant.py`, `components/Assistant.tsx` | Gemini chat with your live app data (account, open trades, last debate, lessons, prices of symbols you mention). Never places orders. |
 | Live prices | `market/live.py` | Polls LTP every 2 s (spreads priced from both legs) for everything being debated. Every agent turn starts with a fresh snapshot, and the screen shows what each agent saw. |
 | Debate | `agents/graph.py`, `brains.py`, `prompts.py` | LangGraph state machine. Decision Maker, then verifier (cited numbers must match the report; sizing and expected value recomputed in code at the live price), Betrayer (lessons auto-added), rebuttal for fatal points, risk gate, Judge. |
@@ -216,7 +218,8 @@ Events calendar page. The Betrayer checks them, and lessons learn patterns like 
 `MAX_OPEN_POSITIONS` (3), `MIN_REWARD_RISK` (1.8), `OPTION_STOP_PCT` (30), `TARGET_R` (2), `HISTORY_YEARS` (6),
 `MAX_PORTFOLIO_HEAT_PCT` (6), `MAX_WORST_CASE_PCT` (5), `AVOID_FIRST_MINUTES` (15), `NO_NEW_TRADES_AFTER` (15:00),
 `VOLATILITY_SIZING` (true), `HIGH_VOL_SIZE_FACTOR` (0.5), `ENABLE_SPREADS` (true), `CREDIT_SPREAD_IV_HV` (1.25),
-`CREDIT_MIN_POP` (0.60), `MAX_ORDER_VALUE` (200000), `UNIVERSE`, `TOP_N`. See `backend/.env.example`.
+`CREDIT_MIN_POP` (0.60), `MAX_ORDER_VALUE` (200000), `NEWS_ENABLED` (true), `NEWS_REFRESH_MINUTES` (30),
+`NEWS_SYMBOLS_MAX` (12), `UNIVERSE`, `TOP_N`. See `backend/.env.example`.
 
 **Known limits:** NSE holidays are not modelled in day counts; IV percentile appears after about 60 trading days
 of logged IV; spread outcomes are replayed from leg closes (spread highs and lows can't be combined); Angel One's

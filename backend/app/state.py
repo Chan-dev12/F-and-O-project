@@ -14,10 +14,10 @@ _pool = None
 
 class AppServices:
     def __init__(self, md, live, brains, graph, runner, checkpointer_kind: str, broker=None, manager=None,
-                 telegram=None):
+                 telegram=None, news=None):
         self.md, self.live, self.brains, self.graph, self.runner = md, live, brains, graph, runner
         self.checkpointer_kind = checkpointer_kind
-        self.broker, self.manager, self.telegram = broker, manager, telegram
+        self.broker, self.manager, self.telegram, self.news = broker, manager, telegram, news
 
 
 def _market(settings):
@@ -60,6 +60,7 @@ def init_services() -> AppServices:
     from .runner import RunManager
 
     from .manager import TradeManager
+    from .news import NewsService
     from .market.broker import PaperBroker
     from .notify import Telegram
 
@@ -72,9 +73,12 @@ def init_services() -> AppServices:
     graph = build_graph(Services(s, md, live, brains, broker), saver)
     tg = Telegram(s)
     manager = TradeManager(s, md, live, broker, tg)
-    _svc = AppServices(md, live, brains, graph, RunManager(graph), kind, broker, manager, tg)
+    news = NewsService(s, brains.pool, tg)
+    _svc = AppServices(md, live, brains, graph, RunManager(graph), kind, broker, manager, tg, news)
     live.start()
     manager.start()
+    if s.news_enabled:
+        news.start()
     log.info("services ready: data=%s broker=%s llm=%s checkpointer=%s", md.name, broker.name, brains.mode, kind)
     return _svc
 
@@ -89,6 +93,8 @@ def shutdown() -> None:
         _svc.live.stop()
         if _svc.manager:
             _svc.manager.stop()
+        if _svc.news:
+            _svc.news.stop()
     if _pool is not None:
         _pool.close()
     _svc = None

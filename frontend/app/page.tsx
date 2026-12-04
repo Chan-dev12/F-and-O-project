@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { api, post } from "@/lib/api";
 import { rupees, strategyLabel, when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
+import BudgetFields, { budgetError } from "@/components/BudgetFields";
 
 type Meta = {
   universe: string[];
@@ -36,20 +37,19 @@ export default function Desk() {
     api<Meta>("/meta")
       .then((m) => {
         setMeta(m);
-        setForm({ ...m.defaults, universe: m.universe.join(", ") });
+        setForm({ target_r: m.rules?.target_r ?? 2, ...m.defaults, universe: m.universe.join(", ") });
       })
       .catch((e) => setErr(e.message));
     api<RunRow[]>("/runs?limit=12").then(setRuns).catch(() => {});
   }, [health]);
 
   const set = (k: string, v: any) => setForm((f: any) => ({ ...f, [k]: v }));
-  const maxLoss = form ? (Number(form.capital) * Number(form.risk_pct)) / 100 : 0;
 
   async function start(e: React.FormEvent) {
     e.preventDefault();
     setErr("");
-    if (!(Number(form.capital) > 0)) return setErr("Enter the capital you want to use.");
-    if (!(Number(form.risk_pct) > 0 && Number(form.risk_pct) <= 10)) return setErr("Max loss per trade must be between 0.1% and 10%.");
+    const bad = budgetError(form, meta?.rules?.min_reward_risk ?? 1.8);
+    if (bad) return setErr(bad);
     if (!form.allow_index_options && !form.allow_stock_options && !form.allow_futures && !form.allow_stocks && !form.allow_spreads)
       return setErr("Pick at least one kind of trade.");
     setBusy(true);
@@ -60,6 +60,7 @@ export default function Desk() {
         risk_pct: Number(form.risk_pct),
         tolerance_pct: Number(form.tolerance_pct),
         hold_days: Number(form.hold_days),
+        target_r: Number(form.target_r),
         universe: String(form.universe).split(/[\s,]+/).filter(Boolean),
       });
       router.push(`/runs/${run.id}`);
@@ -86,29 +87,9 @@ export default function Desk() {
           {!form && <p className="small">{err || "Loading your defaults…"}</p>}
           {form && (
             <>
-              <div className="field">
-                <label htmlFor="capital">Capital</label>
-                <input id="capital" className="input big num" inputMode="numeric" value={form.capital}
-                       onChange={(e) => set("capital", e.target.value.replace(/[^\d.]/g, ""))} />
-                <span className="hint">The money you have for this trade, in rupees.</span>
-              </div>
+              <BudgetFields value={form} onChange={set} minRR={meta?.rules?.min_reward_risk ?? 1.8}
+                            dailyLossPct={meta?.rules?.daily_loss_limit_pct ?? 3} idPrefix="desk" />
               <div className="row">
-                <div className="field">
-                  <label htmlFor="risk">Max loss per trade (%)</label>
-                  <input id="risk" className="input num" value={form.risk_pct} onChange={(e) => set("risk_pct", e.target.value)} />
-                  <span className="hint">{rupees(maxLoss)} at the stop</span>
-                </div>
-                <div className="field">
-                  <label htmlFor="tol">Cost may go over by (%)</label>
-                  <input id="tol" className="input num" value={form.tolerance_pct} onChange={(e) => set("tolerance_pct", e.target.value)} />
-                  <span className="hint">Stretches cost, never the max loss</span>
-                </div>
-              </div>
-              <div className="row">
-                <div className="field">
-                  <label htmlFor="hold">Holding period (days)</label>
-                  <input id="hold" className="input num" value={form.hold_days} onChange={(e) => set("hold_days", e.target.value)} />
-                </div>
                 <div className="field">
                   <label htmlFor="cands">Debate the top</label>
                   <select id="cands" className="select" value={form.max_candidates ?? 3} onChange={(e) => set("max_candidates", Number(e.target.value))}>
@@ -145,7 +126,7 @@ export default function Desk() {
               <button className="btn primary wide" disabled={busy}>{busy ? "Starting…" : "Start the debate"}</button>
               {meta && (
                 <p className="small" style={{ marginTop: 14 }}>
-                  House rules: stop at {meta.rules.option_stop_pct}% of premium for options, target {meta.rules.target_r}× the risk,
+                  House rules: stop at {meta.rules.option_stop_pct}% of premium for options, target at least {meta.rules.min_reward_risk}× the risk,
                   locked for the day after a {meta.rules.daily_loss_limit_pct}% loss or {meta.rules.max_consecutive_losses_per_day} losses in a row,
                   total open risk capped at {meta.rules.max_portfolio_heat_pct}% of capital, no new entries in the first {meta.rules.avoid_first_minutes} minutes
                   or after {meta.rules.no_new_trades_after}.

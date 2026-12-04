@@ -17,6 +17,7 @@ PHRASES = {
     "strategy:BULL_PUT_SPREAD": "selling put spreads",
     "strategy:BEAR_CALL_SPREAD": "selling call spreads",
     "oi:against": "when option open interest leaned against the trade",
+    "news:against": "when a high-impact news headline went against the trade",
     "event:results_next_day": "the day before results",
     "event:results_in_hold": "with results inside the holding period",
     "event:dividend_in_hold": "with a dividend date inside the holding period",
@@ -102,6 +103,12 @@ def trade_tags(verified: dict, candidate: dict, events: list[dict], when: dateti
         lean = oi["bias_score"] if verified["direction"] == "long" else -oi["bias_score"]
         if lean <= -1:
             tags.append("oi:against")
+    for n in candidate.get("news") or []:
+        if n.get("impact") == "high" and verified.get("direction") and (
+                (n.get("direction") == "bearish" and verified["direction"] == "long")
+                or (n.get("direction") == "bullish" and verified["direction"] == "short")):
+            tags.append("news:against")
+            break
     hold = verified.get("time_stop_days") or 3
     for e in events_in_window(events, candidate["symbol"], when.date(), hold):
         kind = e["kind"] if e["kind"] in ("results", "dividend", "rbi", "fed", "budget") else "other"

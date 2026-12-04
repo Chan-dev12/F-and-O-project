@@ -1,8 +1,10 @@
 "use client";
 
 import { use, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { api, openStream, post } from "@/lib/api";
-import { pct, pctRaw, price, rMult, rupees, setupLabel, strategyLabel } from "@/lib/format";
+import { pct, pctRaw, price, rMult, rupees, setupLabel, signedRupees, strategyLabel, strategySign } from "@/lib/format";
+import BudgetFields, { Budget, budgetError } from "@/components/BudgetFields";
 import Info, { InfoText, VerdictChip } from "@/components/Info";
 import TradeDialog from "@/components/TradeDialog";
 import OrderTicket from "@/components/OrderTicket";
@@ -35,10 +37,21 @@ type S = {
   paused: any;
   error: string;
   lastId: number;
+  inputs: any;
 };
 
 const init: S = { status: "running", stage: "data", doneStages: [], funnel: null, budgets: {}, tests: {}, context: {}, options: {},
-  candidates: [], turns: [], results: [], paused: null, error: "", lastId: 0 };
+  candidates: [], turns: [], results: [], paused: null, error: "", lastId: 0, inputs: null };
+
+function describeBudget(c: Record<string, any>) {
+  const parts: string[] = [];
+  if (c.capital != null) parts.push(`capital ${rupees(c.capital)}`);
+  if (c.risk_pct != null) parts.push(`max loss ${c.risk_pct}%`);
+  if (c.target_r != null) parts.push(`target ${c.target_r}×`);
+  if (c.tolerance_pct != null) parts.push(`stretch ${c.tolerance_pct}%`);
+  if (c.hold_days != null) parts.push(`hold ${c.hold_days} days`);
+  return parts.join(", ");
+}
 const KIND: Record<string, Turn["kind"]> = { decision_maker: "case", betrayer: "doubt", rebuttal: "rebuttal", judge: "judge", qa: "answer" };
 let seq = 0;
 
@@ -85,6 +98,8 @@ function reducer(s: S, ev: { name: string; data: any }): S {
     case "paused": return { ...next, status: "paused", paused: p.payload };
     case "resumed": return { ...next, status: "running", paused: null };
     case "pause_requested": return { ...next, status: "pausing" };
+    case "budget_pending": turns.push({ id: ++seq, kind: "system", text: `Budget change requested: ${describeBudget(p.changed || {})}`, open: false }); return { ...next, turns };
+    case "budget_changed": turns.push({ id: ++seq, kind: "system", text: `Budget updated. ${p.note || ""}`, open: false }); return { ...next, turns, inputs: p.inputs };
     case "done": return { ...next, status: "completed", doneStages: ["data", "filter", "tests", "debate", "verdict"], funnel: p.funnel || s.funnel };
     case "error": return { ...next, status: "failed", error: p.message };
     case "end": return { ...next, status: data?.status || s.status };
@@ -106,6 +121,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   const [meta, setMeta] = useState<any>(null);
   const [run, setRun] = useState<any>(null);
   const { watch, quotes, setRunId } = useDesk();
+  const inputs = s.inputs || run?.inputs;
 
   useEffect(() => {
     setRunId(id);
@@ -137,10 +153,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       <div className="head">
         <div>
           <h1>The debate</h1>
-          <p className="lede">
-            {run ? <>Capital {rupees(run.inputs.capital)}, max loss {run.inputs.risk_pct}% ({rupees(run.inputs.capital * run.inputs.risk_pct / 100)}), holding {run.inputs.hold_days} days.</> : "Loading…"}
-            {run?.llm_mode === "offline" && " Agents are in offline mode: add a Gemini key on the backend for real AI arguments."}
-          </p>
+          {run?.llm_mode === "offline" && <p className="lede">Agents are in offline mode: add a Gemini key on the backend for real AI arguments.</p>}
         </div>
         {s.funnel && (
           <div className="funnel" aria-label="What the filter found">
@@ -151,6 +164,8 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
           </div>
         )}
       </div>
+
+      {inputs && <BudgetBar id={id} inputs={inputs} status={s.status} meta={meta} />}
 
       <ol className="stages" aria-label="Progress">
         {STAGES.map(([k, label], i) => {
@@ -444,6 +459,104 @@ function Legs({ legs }: { legs: any[] }) {
   );
 }
 
+function BudgetBar({ id, inputs, status, meta }: { id: string; inputs: any; status: string; meta: any }) {
+  const router = useRouter();
+  const [edit, setEdit] = useState(false);
+  const [b, setB] = useState<Budget>({ capital: "", risk_pct: "", tolerance_pct: "", hold_days: "", target_r: "" });
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const minRR = meta?.rules?.min_reward_risk ?? 1.8;
+  const finished = status === "completed" || status === "failed";
+  const tr = inputs.target_r ?? meta?.rules?.target_r ?? 2;
+  const maxLoss = (inputs.capital * inputs.risk_pct) / 100;
+  const open = () => {
+    setB({ capital: String(inputs.capital), risk_pct: String(inputs.risk_pct), tolerance_pct: String(inputs.tolerance_pct ?? 10),
+           hold_days: String(inputs.hold_days), target_r: String(tr) });
+    setMsg("");
+    setEdit(true);
+  };
+  async function apply(e: React.FormEvent) {
+    e.preventDefault();
+    const bad = budgetError(b, minRR);
+    if (bad) return setMsg(bad);
+    const body = { capital: Number(b.capital), risk_pct: Number(b.risk_pct), tolerance_pct: Number(b.tolerance_pct),
+                   hold_days: Number(b.hold_days), target_r: Number(b.target_r) };
+    setBusy(true);
+    try {
+      if (finished) {
+        const r = await post<{ id: string }>("/runs", { ...inputs, ...body });
+        router.push(`/runs/${r.id}`);
+        return;
+      }
+      const r = await post<{ applied: string }>(`/runs/${id}/budget`, body);
+      setMsg(r.applied === "now" ? "Applied. The current proposal is being re-sized." : r.applied === "nothing changed" ? "Nothing changed." : "Saved. It applies before the next agent speaks.");
+      setEdit(false);
+    } catch (err: any) {
+      setMsg(err.message);
+    }
+    setBusy(false);
+  }
+  return (
+    <section className="panel" style={{ marginBottom: 16 }} aria-label="Budget">
+      {!edit ? (
+        <div className="budgetbar">
+          <div className="item"><span>Capital</span><b className="num">{rupees(inputs.capital)}</b></div>
+          <div className="item"><span>Max loss ({inputs.risk_pct}%)</span><b className="num down">−{rupees(maxLoss)}</b></div>
+          <div className="item"><span>Target ({tr}×)</span><b className="num up">+{rupees(maxLoss * tr)}</b></div>
+          <div className="item"><span>Stretch</span><b className="num">{inputs.tolerance_pct ?? 10}%</b></div>
+          <div className="item"><span>Holding</span><b className="num">{inputs.hold_days} days</b></div>
+          <button type="button" className="btn small" onClick={open}>{finished ? "Change budget and re-run" : "Edit budget"}</button>
+        </div>
+      ) : (
+        <form onSubmit={apply} noValidate className="budget-form">
+          <div className="panel-title">
+            <h3>{finished ? "New budget for a fresh debate" : "Edit the budget while the agents debate"}</h3>
+            <span className="small">{finished ? "Starts a new debate with the same symbols." : "Applied before the next agent turn; the current proposal is re-sized."}</span>
+          </div>
+          <BudgetFields value={b} onChange={(k, v) => setB({ ...b, [k]: v })} minRR={minRR}
+                        dailyLossPct={meta?.rules?.daily_loss_limit_pct ?? 3} idPrefix="run" compact />
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <button type="button" className="btn ghost" onClick={() => setEdit(false)}>Cancel</button>
+            <button className="btn primary" disabled={busy}>{busy ? "Applying…" : finished ? "Start new debate" : "Apply to this debate"}</button>
+          </div>
+        </form>
+      )}
+      {msg && <p className={msg.startsWith("Applied") || msg.startsWith("Saved") || msg === "Nothing changed." ? "note" : "error-text"} role="status">{msg}</p>}
+    </section>
+  );
+}
+
+/** Live count between the stop (max loss) and the target, for the proposed size. */
+function LiveMeter({ r, live }: { r: any; live: number | null | undefined }) {
+  if (live == null || r.entry == null || r.stop == null || r.target == null || !r.lots) return null;
+  const sign = strategySign(r.strategy);
+  const qty = r.lots * r.lot_size;
+  const pnl = sign * (live - r.entry) * qty;
+  const toStop = sign * (live - r.stop) * qty;
+  const toTarget = sign * (r.target - live) * qty;
+  const span = r.target - r.stop;
+  const frac = span ? Math.min(Math.max((live - r.stop) / span, 0), 1) : 0.5;
+  const entryFrac = span ? Math.min(Math.max((r.entry - r.stop) / span, 0), 1) : 0.5;
+  const lossAtStop = sign * (r.stop - r.entry) * qty;
+  const gainAtTarget = sign * (r.target - r.entry) * qty;
+  return (
+    <div className="livemeter" aria-label="Live profit and loss for the proposed size">
+      <div className="track">
+        <span className="entry" style={{ left: `${entryFrac * 100}%` }} title="Entry" />
+        <span className="knob" style={{ left: `${frac * 100}%`, background: pnl >= 0 ? "var(--gain)" : "var(--loss)" }} />
+      </div>
+      <div className="ends">
+        <span>Stop {price(r.stop)} · <b className="down num">{signedRupees(lossAtStop)}</b></span>
+        <span>Target {price(r.target)} · <b className="up num">{signedRupees(gainAtTarget)}</b></span>
+      </div>
+      <div className="now">
+        Live count if entered at {price(r.entry)}: <b className={`num ${pnl > 0 ? "up" : pnl < 0 ? "down" : ""}`}>{signedRupees(pnl)}</b>
+        <span className="small"> · {rupees(Math.max(toStop, 0))} of room before the stop · {rupees(Math.max(toTarget, 0))} more to the target</span>
+      </div>
+    </div>
+  );
+}
+
 function Seal({ r, quotes }: { r: any; quotes: Record<string, any> }) {
   const [dialog, setDialog] = useState<null | "paper" | "real">(null);
   const [ticket, setTicket] = useState(false);
@@ -468,6 +581,7 @@ function Seal({ r, quotes }: { r: any; quotes: Record<string, any> }) {
             <div><span>Time stop</span><b className="num">{r.time_stop_days} days</b></div>
           </div>
         )}
+        {r.contract && r.decision !== "NO_SETUP" && <LiveMeter r={r} live={live} />}
         {r.wait_trigger && <p className="note"><b>Wait for:</b> {r.wait_trigger}</p>}
         {r.top_risk && <p className="note"><b>Biggest risk:</b> {r.top_risk}</p>}
         {r.contract && (

@@ -62,6 +62,49 @@ def test_full_debate_with_pause_and_question(client):
     assert res and res[0]["decision"] in ("TAKE", "WAIT", "SKIP", "NO_SETUP")
 
 
+def test_budget_edit_during_debate(client):
+    r = client.post("/runs", headers=H, json={"capital": 300000, "risk_pct": 2, "hold_days": 3, "target_r": 2.5,
+                                              "universe": ["RELIANCE", "INFY", "NIFTY"], "max_candidates": 1})
+    rid = r.json()["id"]
+    assert r.json()["inputs"]["target_r"] == 2.5
+    st = wait(client, rid, {"paused", "completed", "failed"})
+    if st["status"] != "paused":
+        pytest.skip("no proposal reached the verdict pause in this demo run")
+    before = [e for e in client.get(f"/runs/{rid}/events", headers=H).json()["events"] if e["type"] == "verify"][-1]["payload"]["data"]
+    out = client.post(f"/runs/{rid}/budget", headers=H, json={"capital": 900000, "risk_pct": 1}).json()
+    assert out["ok"] and out["applied"] == "now"
+    time.sleep(0.5)
+    st = wait(client, rid, {"paused", "failed"})
+    assert st["inputs"]["capital"] == 900000 and st["inputs"]["risk_pct"] == 1
+    events = client.get(f"/runs/{rid}/events", headers=H).json()["events"]
+    changed = [e for e in events if e["type"] == "budget_changed"]
+    assert changed and changed[-1]["payload"]["changed"] == {"capital": 900000, "risk_pct": 1}
+    after = [e for e in events if e["type"] == "verify"][-1]["payload"]["data"]
+    if before.get("status") == "PROPOSE" and after.get("status") == "PROPOSE":
+        assert after["max_loss"] <= 900000 * 0.01 + 1  # re-sized to the new max loss
+    client.post(f"/runs/{rid}/resume", headers=H, json={"action": "continue"})
+    st = wait(client, rid, {"completed", "failed"})
+    assert st["status"] == "completed", st.get("error")
+    late = client.post(f"/runs/{rid}/budget", headers=H, json={"capital": 100000})
+    assert late.status_code == 409
+
+
+def test_budget_cut_that_no_longer_fits_ends_cleanly(client):
+    r = client.post("/runs", headers=H, json={"capital": 300000, "risk_pct": 2, "hold_days": 3,
+                                              "universe": ["RELIANCE", "INFY", "NIFTY"], "max_candidates": 1})
+    rid = r.json()["id"]
+    st = wait(client, rid, {"paused", "completed", "failed"})
+    if st["status"] != "paused":
+        pytest.skip("no proposal reached the verdict pause in this demo run")
+    client.post(f"/runs/{rid}/budget", headers=H, json={"capital": 2000, "risk_pct": 0.5})
+    time.sleep(0.5)
+    st = wait(client, rid, {"paused", "failed"})
+    client.post(f"/runs/{rid}/resume", headers=H, json={"action": "continue"})
+    st = wait(client, rid, {"completed", "failed"})
+    assert st["status"] == "completed", st.get("error")
+    assert st["summary"]["results"][0]["decision"] == "NO_SETUP"
+
+
 def test_seed_lessons_and_weekly_report(client):
     out = client.post("/demo/seed", headers=H).json()
     assert out["decisions"] == 70

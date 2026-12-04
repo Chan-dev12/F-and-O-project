@@ -201,6 +201,16 @@ def offline_betrayer(cand: dict, verified: dict, lessons: list[dict]) -> tuple[B
             metric = "call_wall_dist_pct" if verified["direction"] == "long" else "put_wall_dist_pct"
             add("minor", "open_interest", f"A big open-interest wall sits only {wall:.1f}% away, in the trade's path.",
                 [Evidence(test_id=oi["test_id"], metric=metric, value=wall)])
+    for n in cand.get("news") or []:
+        if n["impact"] != "high" or not verified.get("direction"):
+            continue
+        against = (n["direction"] == "bearish" and verified["direction"] == "long") or (n["direction"] == "bullish" and verified["direction"] == "short")
+        if against:
+            add("major", "event", f"High-impact {n['direction']} headline: \"{n['title'][:140]}\" ({n['source']}).", [])
+            break
+        if n["direction"] in ("mixed", "unclear") and not n["symbols"]:
+            add("minor", "event", f"Market-moving news today with an unclear direction: \"{n['title'][:140]}\".", [])
+            break
     trend = rep["context"]["trend"]["label"]
     if (trend == "downtrend" and verified.get("direction") == "long") or (trend == "uptrend" and verified.get("direction") == "short"):
         add("major", "trend", f"The trade goes against the {trend}.")
