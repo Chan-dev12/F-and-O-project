@@ -3,7 +3,7 @@
 import { use, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, openStream, post } from "@/lib/api";
-import { pct, pctRaw, price, rMult, rupees, setupLabel, signedRupees, strategyLabel, strategySign } from "@/lib/format";
+import { clock, pct, pctRaw, price, rMult, rupees, setupLabel, signedRupees, strategyLabel, strategySign } from "@/lib/format";
 import BudgetFields, { Budget, budgetError } from "@/components/BudgetFields";
 import Info, { InfoText, VerdictChip } from "@/components/Info";
 import TradeDialog from "@/components/TradeDialog";
@@ -393,7 +393,7 @@ function TurnView({ t }: { t: Turn }) {
             Saw live: {Object.values<any>(t.live).map((q) => (
               <span key={q.name} className="num">{q.name} {price(q.ltp)}</span>
             ))}
-            <span>at {new Date(Object.values<any>(t.live)[0].ts).toLocaleTimeString("en-IN")}</span>
+            <span>at {clock(Object.values<any>(t.live)[0].ts)}</span>
           </div>
         )}
         {t.verify && <VerifyView v={t.verify} />}

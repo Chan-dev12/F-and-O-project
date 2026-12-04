@@ -10,10 +10,52 @@ export const rMult = (v?: number | null) =>
 export const signed = (v?: number | null, digits = 2) =>
   v === null || v === undefined ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(digits)}`;
 
+// ---- time display (user can change these under Settings → Time and clock)
+export type TimePrefs = { tz: string; hour12: boolean };
+export const TIME_DEFAULTS: TimePrefs = { tz: "Asia/Kolkata", hour12: true };
+
+export function timePrefs(): TimePrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem("desk.time") || "null");
+    return { ...TIME_DEFAULTS, ...(raw || {}) };
+  } catch {
+    return TIME_DEFAULTS;
+  }
+}
+
+export function saveTimePrefs(p: TimePrefs) {
+  try { localStorage.setItem("desk.time", JSON.stringify(p)); } catch {}
+}
+
+/** Server timestamps without an offset are UTC: parse them as UTC, not as the browser's local time. */
+export function parseTs(iso: string): Date {
+  const hasTime = /T\d/.test(iso) || / \d{2}:/.test(iso);
+  const hasZone = /([zZ]|[+-]\d{2}:?\d{2})$/.test(iso.trim());
+  return new Date(hasTime && !hasZone ? iso.trim().replace(" ", "T") + "Z" : iso);
+}
+
+function fmt(d: Date, opts: Intl.DateTimeFormatOptions): string {
+  const p = timePrefs();
+  const tz = p.tz === "device" ? undefined : p.tz;
+  try {
+    return d.toLocaleString("en-IN", { ...opts, timeZone: tz, hour12: p.hour12 });
+  } catch {
+    return d.toLocaleString("en-IN", { ...opts, timeZone: "Asia/Kolkata", hour12: p.hour12 });
+  }
+}
+
 export function when(iso?: string | null) {
   if (!iso) return "–";
-  const d = new Date(iso);
-  return d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const d = parseTs(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return fmt(d, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+export function clock(iso?: string | Date | null, seconds = true) {
+  if (!iso) return "–";
+  const d = iso instanceof Date ? iso : parseTs(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return fmt(d, { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}) });
 }
 
 export function strategyLabel(s?: string | null) {
