@@ -114,6 +114,11 @@ def render_candidate(c: dict, inputs: dict) -> str:
                                _fmt(s["oos_avg_r"], 3), _fmt(s["oos_win_rate"], 3), _fmt(s["profit_factor"]),
                                str(s["streak_p95"]), "YES" if s["signal_active"] else "no"]))
     out.append(f"Tests run in total: {rep['tests_run']} (more tests = more chance one looks good by luck).")
+    if rep.get("mode") == "watch":
+        w = [b["test_id"] for b in (rep.get("best_long"), rep.get("best_short")) if b]
+        out.append(f"WATCH MODE: no strategy fired today. You MAY propose a conditional trade on {', '.join(w)} "
+                   "(it has worked historically); price it on the live quotes, and the desk will hold it as WAIT "
+                   "until the signal fires. Say exactly what has to happen before entry.")
     out.append("")
     out.append("CONTEXT:")
     for v in rep["context"].values():

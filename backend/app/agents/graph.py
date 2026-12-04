@@ -24,6 +24,7 @@ from ..config import Settings
 from ..db import session_scope
 from ..engine.budget import FilterInputs, run_budget_filter
 from ..engine.lab import analyze_underlying, candidate_score, flatten, option_report
+from ..engine.setups import SETUP_INFO
 from ..market.base import IST, MarketData, now_ist, today_ist
 from ..market.live import LivePrices
 from ..models import BudgetChange, CalendarEvent, Decision, IVHistory, Run, utcnow
@@ -207,7 +208,7 @@ def build_graph(svc: Services, checkpointer):
         emit({"type": "stage", "stage": "data", "status": "done"})
         emit({"type": "stage", "stage": "filter", "status": "start", "detail": "Checking capital, risk and lot sizes"})
         built, funnel = [], {"symbols": len(symbols), "examined": 0, "fitting": 0, "with_signal": 0, "debated": 0}
-        prepared = []
+        prepared, misses = [], []
         for sym in symbols:
             cons = contracts.get(sym) or []
             if not cons:
@@ -228,6 +229,8 @@ def build_graph(svc: Services, checkpointer):
             funnel["examined"] += br.examined
             funnel["fitting"] += len(br.fits)
             emit({"type": "budget", "symbol": sym, "summary": br.summary()})
+            if br.closest:
+                misses.append(br.closest)
             if br.fits:
                 prepared.append((sym, key, candles, br))
         emit({"type": "stage", "stage": "filter", "status": "done", "detail": funnel})
@@ -265,7 +268,9 @@ def build_graph(svc: Services, checkpointer):
         top = built[: inp.get("max_candidates") or s.top_n]
         funnel["debated"] = len(top)
         emit({"type": "stage", "stage": "tests", "status": "done", "detail": funnel})
-        emit({"type": "candidates", "items": [{"symbol": c["symbol"], "score": c["score"],
+        if not top:
+            emit(_no_trade(inp, funnel, misses))
+        emit({"type": "candidates", "items": [{"symbol": c["symbol"], "score": c["score"], "mode": c["report"].get("mode"),
                                                "best_long": (c["report"]["best_long"] or {}).get("test_id"),
                                                "best_short": (c["report"]["best_short"] or {}).get("test_id")} for c in top]})
         for c in top:
@@ -454,6 +459,15 @@ def build_graph(svc: Services, checkpointer):
             decision, by = "NO_SETUP", "decision_maker" if not v.get("notes") else "verifier"
         else:
             decision, by = verdict["decision"], verdict.get("decided_by", "judge")
+        trigger = (verdict or {}).get("wait_trigger")
+        if v.get("watch") and v.get("status") == "PROPOSE":
+            info = SETUP_INFO.get((v.get("setup_id") or "").split(".")[1] if "." in (v.get("setup_id") or "") else "", {})
+            trigger = trigger or f"Wait for the {info.get('name', v.get('setup_id'))} signal: {info.get('what', 'the setup must fire first')}"
+            if decision == "TAKE":
+                decision, by = "WAIT", "watch_mode"
+                verdict = {**(verdict or {}), "summary": "The debate passed this trade, but its signal has not fired yet, "
+                           "so it is a conditional call: place it only once the trigger below happens. "
+                           + ((verdict or {}).get("summary") or "")}
         tags = state.get("tags") or (trade_tags(v, cand, cand.get("events") or []) if v.get("status") == "PROPOSE" else [])
         with session_scope() as db:
             row = Decision(
@@ -477,7 +491,8 @@ def build_graph(svc: Services, checkpointer):
                   "lot_size": v.get("lot_size"), "max_loss": v.get("max_loss"), "capital_used": v.get("capital_used"),
                   "reward_risk": v.get("reward_risk"), "expected_value": v.get("expected_value"),
                   "confidence": (verdict or {}).get("confidence"), "summary": (verdict or {}).get("summary") or "; ".join(v.get("notes") or []),
-                  "top_risk": (verdict or {}).get("top_risk"), "wait_trigger": (verdict or {}).get("wait_trigger"),
+                  "top_risk": (verdict or {}).get("top_risk"), "wait_trigger": trigger, "watch": bool(v.get("watch")),
+                  "direction": v.get("direction"), "setup_id": v.get("setup_id"), "action": _action(v),
                   "time_stop_days": v.get("time_stop_days"), "unresolved_fatal": (verdict or {}).get("unresolved_fatal", 0),
                   "legs": v.get("legs"), "credit": v.get("credit"), "worst_case_loss": v.get("worst_case_loss"),
                   "notes": v.get("notes") or []}
@@ -514,6 +529,32 @@ def build_graph(svc: Services, checkpointer):
     g.add_edge("judge", "record")
     g.add_edge("record", "next_candidate")
     return g.compile(checkpointer=checkpointer)
+
+
+def _no_trade(inp: dict, funnel: dict, misses: list[dict]) -> dict:
+    """Why nothing was debated, and the smallest change to your budget that would let a trade in."""
+    closest = min(misses, key=lambda m: m["risk_per_lot"]) if misses else None
+    out: dict[str, Any] = {"type": "no_trade", "closest": closest}
+    cap = float(inp.get("capital") or 0)
+    if not funnel.get("fitting"):
+        out["reason"] = "No contract fits your capital and max loss today."
+        if closest and cap:
+            out["need_risk_pct"] = round(closest["risk_per_lot"] / cap * 100 + 0.05, 1)
+            out["need_capital"] = round(closest["cost_per_lot"])
+    else:
+        out["reason"] = ("Some contracts fit your budget, but no strategy has a positive track record on those "
+                         "symbols right now, so the agents had nothing honest to argue for.")
+    return out
+
+
+def _action(v: dict) -> str | None:
+    """Plain-English order line, e.g. 'BUY 1 lot (75 qty) NIFTY 24500 CE @ 112.5'."""
+    if not v.get("contract") or not v.get("entry"):
+        return None
+    strat = v.get("strategy") or ""
+    side = "SELL" if strat in ("SHORT_FUT", "BULL_PUT_SPREAD", "BEAR_CALL_SPREAD") else "BUY"
+    lots, ls = v.get("lots") or 1, v.get("lot_size") or 1
+    return f"{side} {lots} lot{'s' if lots != 1 else ''} ({lots * ls} qty) {v['contract']} @ \u20b9{v['entry']}"
 
 
 def _pending_budget(run_id: str) -> dict | None:

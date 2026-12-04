@@ -435,3 +435,15 @@ h3 { font-size: 15.5px; line-height: 1.35; }
 .login-card .brand { margin-bottom: 18px; }
 .toggle { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; }
 .toggle input { accent-color: var(--brand); width: 18px; height: 18px; }
+
+/* "Your call": the plain-English order line at the top of a run */
+.call-card { margin-bottom: 16px; border-color: var(--brand); }
+.calls { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.call { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card-2); }
+.call b { font-size: 16px; }
+.call .tag { flex: none; min-width: 74px; text-align: center; font-weight: 800; font-size: 12px; letter-spacing: 0.04em; padding: 4px 8px; border-radius: 999px; background: var(--line); }
+.call.take { border-color: var(--brand); background: var(--brand-soft); }
+.call.take .tag { background: var(--brand); color: #fff; }
+.call.wait .tag { background: #f5b301; color: #1b1b1b; }
+.no-trade { margin-top: 10px; }
+.no-trade p { margin: 6px 0; }

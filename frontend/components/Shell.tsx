@@ -96,8 +96,10 @@ function Desk({ children, path }: { children: React.ReactNode; path: string }) {
         .then(([h, me]) => {
           if (!alive) return;
           // the account you see (data source, broker, tape) is yours, not the server's
-          setHealth({ ...h, data_mode: me.data_mode, broker: me.broker, broker_live: me.broker_live, orders_enabled: me.orders_live,
-                      telegram: me.telegram, tape: me.tape, user: me });
+          const next = { ...h, data_mode: me.data_mode, broker: me.broker, broker_live: me.broker_live, orders_enabled: me.orders_live,
+                         telegram: me.telegram, tape: me.tape, user: me };
+          const sig = (x: any) => JSON.stringify({ ...x, gemini_keys: undefined });  // key cooldowns change every minute
+          setHealth((prev) => (prev && sig(prev) === sig(next) ? prev : next));
           setHealthErr("");
         })
         .catch((e) => alive && setHealthErr(e?.status === 401 ? "" : "Can't reach the backend. On Render's free plan it can take about a minute to wake up."));

@@ -86,6 +86,7 @@ def _candidate_with_spread(credit: bool):
     setup.update(signal_active=True, verdict="working", grade="A", oos_avg_r=0.3, oos_win_rate=0.55, oos_n=12, n=40, win_rate=0.55)
     key = "best_long" if sp_fit["direction"] == "long" else "best_short"
     rep[key] = setup
+    rep["best_short" if key == "best_long" else "best_long"] = None  # one direction only
     opts = option_report(rep, br, candles, today_ist(), S, 3)
     t = next(x for x in opts["spreads"] if x["credit"] == credit)
     fit = next(f for f in br.fits if f["instrument_key"] == t["instrument_key"])
@@ -169,3 +170,26 @@ def test_live_prices_price_spreads_from_legs():
     lp = LivePrices(MD())
     snap = lp.snapshot([spread_key("A|1", "A|2")])
     assert snap[spread_key("A|1", "A|2")]["ltp"] == 74.5
+
+
+def test_watch_mode_gives_conditional_setup_when_nothing_fires():
+    md, sym, cons, candles, br = _demo_inputs()
+    rep = analyze_underlying(sym, candles, None, 3)
+    if rep["active"]:
+        assert rep["mode"] == "active"
+        return
+    assert rep["mode"] == "watch"
+    for b in (rep["best_long"], rep["best_short"]):
+        if b:
+            assert b["watch"] and b["verdict"] in ("working", "weak") and b["oos_avg_r"] > 0
+
+
+def test_no_trade_explains_smallest_budget_change():
+    from app.agents.graph import _no_trade, _action
+    ev = _no_trade({"capital": 10_000}, {"fitting": 0}, [
+        {"symbol": "NIFTY", "trading_symbol": "NIFTY X CE", "entry": 100, "lot_size": 75, "cost_per_lot": 7500,
+         "risk_per_lot": 3750, "reason": "too risky for your max loss"}])
+    assert ev["type"] == "no_trade" and ev["need_risk_pct"] >= 37.5 and ev["need_capital"] == 7500
+    assert _action({"contract": "NIFTY X CE", "entry": 100, "lots": 2, "lot_size": 75, "strategy": "BUY_CE"}) == \
+        "BUY 2 lots (150 qty) NIFTY X CE @ ₹100"
+    assert _action({"contract": "S", "entry": 5, "lots": 1, "lot_size": 75, "strategy": "BEAR_CALL_SPREAD"}).startswith("SELL 1 lot")

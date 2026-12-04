@@ -49,10 +49,18 @@ class BudgetResult:
     rejects: Counter = field(default_factory=Counter)
     chains: dict[str, ChainSnapshot] = field(default_factory=dict)
     examined: int = 0
+    closest: dict | None = None  # the cheapest-risk trade that did NOT fit (to say what budget would work)
+
+    def near_miss(self, name: str, entry: float, lot_size: int, cost_per_lot: float, risk_per_lot: float, reason: str):
+        if risk_per_lot <= 0 or cost_per_lot <= 0:
+            return
+        if self.closest is None or risk_per_lot < self.closest["risk_per_lot"]:
+            self.closest = {"symbol": self.symbol, "trading_symbol": name, "entry": round(entry, 2), "lot_size": lot_size,
+                            "cost_per_lot": round(cost_per_lot, 2), "risk_per_lot": round(risk_per_lot, 2), "reason": reason}
 
     def summary(self) -> dict:
         return {"symbol": self.symbol, "spot": round(self.spot, 2), "examined": self.examined,
-                "fits": len(self.fits), "rejects": dict(self.rejects.most_common())}
+                "fits": len(self.fits), "rejects": dict(self.rejects.most_common()), "closest": self.closest}
 
 
 def pick_expiries(contracts: list[Contract], today: date, s: Settings, hold: int) -> list[date]:
@@ -89,6 +97,7 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
             })
         else:
             res.rejects[f"stock: {sz['reason']}"] += 1
+            res.near_miss(f"{symbol} (cash)", px, 1, px, stop_dist, sz["reason"])
     if not contracts:
         res.fits.sort(key=lambda f: f.get("spread_pct") or 0)
         return res
@@ -126,6 +135,7 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
                 sz = size_option_buy(budget, entry, stop, c.lot_size)
                 if sz["lots"] < 1:
                     res.rejects[sz["reason"]] += 1
+                    res.near_miss(c.trading_symbol, entry, c.lot_size, entry * c.lot_size, (entry - stop) * c.lot_size, sz["reason"])
                     continue
                 res.fits.append({
                     "instrument_key": q.instrument_key, "trading_symbol": c.trading_symbol, "kind": q.option_type,
