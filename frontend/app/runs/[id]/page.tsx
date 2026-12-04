@@ -8,6 +8,7 @@ import BudgetFields, { Budget, budgetError } from "@/components/BudgetFields";
 import Info, { InfoText, VerdictChip } from "@/components/Info";
 import TradeDialog from "@/components/TradeDialog";
 import OrderTicket from "@/components/OrderTicket";
+import { ChartModal } from "@/components/PriceChart";
 import { useDesk, marketOpen } from "@/components/Shell";
 
 type Turn = {
@@ -574,6 +575,7 @@ function callLine(r: any): string {
 
 function YourCall({ results, noTrade, status, inputs }: { results: any[]; noTrade: any; status: string; inputs: any }) {
   const done = status === "completed";
+  const [chart, setChart] = useState<{ key: string; name: string } | null>(null);
   if (!results.length && !noTrade) {
     if (!done) return null;
     return (
@@ -617,11 +619,17 @@ function YourCall({ results, noTrade, status, inputs }: { results: any[]; noTrad
                 {(r.decision === "SKIP" || r.decision === "NO_SETUP") && (r.top_risk || r.summary) && (
                   <div className="small">{r.top_risk || r.summary}</div>
                 )}
+                {r.instrument_key && (
+                  <button type="button" className="btn ghost small" onClick={() => setChart({ key: r.instrument_key, name: r.contract || r.symbol })}>
+                    Show chart
+                  </button>
+                )}
               </div>
             </li>
           ))}
         </ul>
       )}
+      {chart && <ChartModal instrumentKey={chart.key} title={chart.name} option={/(CE|PE)/.test(chart.name)} onClose={() => setChart(null)} />}
       {noTrade && (
         <div className="no-trade">
           <p><b>No trade today.</b> {noTrade.reason}</p>

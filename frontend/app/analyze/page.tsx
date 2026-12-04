@@ -1,18 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, post } from "@/lib/api";
 import { pctRaw, price, rupees, when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
+import PriceChart from "@/components/PriceChart";
 
 type A = any;
+const hrs = (h: number) => (h >= 1 ? `${Math.round(h * 10) / 10}h` : `${Math.round(h * 60)} min`);
 
 const EXAMPLES = ["NIFTY 24500 CE", "BANKNIFTY PE", "RELIANCE 1400 CE 30 DEC", "HDFCBANK CALL"];
 
 export default function AnalyzeCall() {
   const { health } = useDesk();
   const [q, setQ] = useState("");
-  const [hours, setHours] = useState(3);
+  const [sugs, setSugs] = useState<any[]>([]);
+  const [sugOpen, setSugOpen] = useState(false);
+  const [sugIdx, setSugIdx] = useState(-1);
+  const inputRef = useRef<HTMLInputElement>(null);
   const [expiry, setExpiry] = useState("");
   const [expiries, setExpiries] = useState<string[]>([]);
   const [capital, setCapital] = useState<number | "">("");
@@ -40,6 +45,31 @@ export default function AnalyzeCall() {
     return () => clearTimeout(t);
   }, [sym, health]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!health) return;
+    const t = setTimeout(() => {
+      api<{ items: any[] }>(`/analyze/suggest?q=${encodeURIComponent(q)}`)
+        .then((d) => { setSugs(d.items || []); setSugIdx(-1); })
+        .catch(() => setSugs([]));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [q, health]);
+
+  function pick(item: any) {
+    setQ(item.value);
+    if (item.expiry) setExpiry(item.expiry);
+    setSugOpen(item.value.endsWith(" "));  // picked a symbol: keep suggesting strikes
+    inputRef.current?.focus();
+  }
+
+  function onKey(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (!sugOpen || !sugs.length) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); setSugIdx((i) => Math.min(i + 1, sugs.length - 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setSugIdx((i) => Math.max(i - 1, -1)); }
+    else if (e.key === "Enter" && sugIdx >= 0) { e.preventDefault(); pick(sugs[sugIdx]); }
+    else if (e.key === "Escape") setSugOpen(false);
+  }
+
   async function run(e?: React.FormEvent, text?: string) {
     e?.preventDefault();
     const query = (text ?? q).trim();
@@ -47,7 +77,8 @@ export default function AnalyzeCall() {
     setBusy(true); setErr(""); setA(null);
     try { localStorage.setItem("desk.analyze.q", query); } catch {}
     try {
-      const res = await post<A>("/analyze/call", { q: query, hours, expiry: expiry || undefined, capital: capital || undefined });
+      setSugOpen(false);
+      const res = await post<A>("/analyze/call", { q: query, expiry: expiry || undefined, capital: capital || undefined });
       setA(res);
     } catch (e2: any) { setErr(e2.message); }
     setBusy(false);
@@ -66,21 +97,35 @@ export default function AnalyzeCall() {
       <form className="panel analyze-form" onSubmit={run}>
         <div className="field">
           <label htmlFor="aq">Option</label>
-          <input id="aq" className="input big" placeholder="NIFTY 24500 CE" value={q} onChange={(e) => setQ(e.target.value)} autoComplete="off" />
-          <span className="small">Symbol, strike (leave out for at-the-money), CE or PE, and optionally the expiry like “30 DEC”.</span>
+          <div className="suggest-wrap">
+            <input id="aq" ref={inputRef} className="input big" placeholder="NIFTY 24500 CE" value={q} autoComplete="off"
+              role="combobox" aria-expanded={sugOpen && sugs.length > 0} aria-controls="aq-list" aria-autocomplete="list"
+              onChange={(e) => { setQ(e.target.value); setSugOpen(true); }} onFocus={() => setSugOpen(true)}
+              onBlur={() => setTimeout(() => setSugOpen(false), 150)} onKeyDown={onKey} />
+            {sugOpen && sugs.length > 0 && (
+              <ul className="suggest" id="aq-list" role="listbox">
+                {sugs.map((it, i) => (
+                  <li key={it.label} role="option" aria-selected={i === sugIdx} className={i === sugIdx ? "on" : ""}
+                    onMouseDown={(e) => { e.preventDefault(); pick(it); }}>
+                    <span className="num">{it.label}</span>{it.tag && <span className="tag">{it.tag}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <span className="small">Start typing a symbol and pick from the list; then a strike. Leave out the strike for at-the-money. The plan runs until 3:15 pm today (3 hours when the market is closed).</span>
         </div>
         <div className="analyze-row">
           <div className="field">
-            <label htmlFor="ah">Hold for</label>
-            <select id="ah" className="input" value={hours} onChange={(e) => setHours(Number(e.target.value))}>
-              {[1, 2, 3, 4, 5, 6].map((h) => <option key={h} value={h}>{h} hour{h > 1 ? "s" : ""}</option>)}
-            </select>
-          </div>
-          <div className="field">
             <label htmlFor="ae">Expiry</label>
             <select id="ae" className="input" value={expiry} onChange={(e) => setExpiry(e.target.value)}>
-              <option value="">Nearest (or as typed)</option>
-              {expiries.map((x) => <option key={x} value={x}>{new Date(x).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "2-digit" })}</option>)}
+              <option value="">{expiries.length ? `Nearest (${expiries.length} expiries)` : "Nearest (or as typed)"}</option>
+              {expiries.map((x, i) => {
+                const d = new Date(x + "T00:00:00");
+                const next = expiries[i + 1] ? new Date(expiries[i + 1] + "T00:00:00") : null;
+                const monthly = !next || next.getMonth() !== d.getMonth();
+                return <option key={x} value={x}>{d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "2-digit" })}{monthly ? " · monthly" : ""}</option>;
+              })}
             </select>
           </div>
           <div className="field">
@@ -89,7 +134,7 @@ export default function AnalyzeCall() {
           </div>
           <button className="btn primary" disabled={busy} style={{ alignSelf: "end", marginBottom: 14 }}>{busy ? "Analyzing…" : "Analyze"}</button>
         </div>
-        <div className="small">Try: {EXAMPLES.map((x) => <button key={x} type="button" className="btn ghost small" onClick={() => { setQ(x); run(undefined, x); }}>{x}</button>)}</div>
+        <div className="small">Try: {EXAMPLES.map((x) => <button key={x} type="button" className="btn ghost small" onClick={() => { setQ(x); setExpiry(""); run(undefined, x); }}>{x}</button>)}</div>
         {err && <p className="down" role="alert">{err}</p>}
         {busy && <p className="small">Reading the chart, the option chain and the news. This takes 5-20 seconds.</p>}
       </form>
@@ -118,7 +163,7 @@ function Result({ a }: { a: A }) {
             <div>
               <b>BUY 1 lot ({b.lot_size} qty) {a.contract.trading_symbol} at ₹{price(p.entry_low)} – ₹{price(p.entry_high)} (LIMIT)</b>
               <div className="small num">Stop ₹{price(p.stop)} · Target 1 ₹{price(p.target1)} · Target 2 ₹{price(p.target2)}
-                {p.exit_by ? ` · Exit by ${p.exit_by}` : ` · Exit within ${p.hours} hours`}</div>
+                {p.exit_by ? ` · Exit by ${p.exit_by}` : ` · Exit within ${hrs(p.hours)}`}</div>
               <div className="small">{p.entry_note}</div>
             </div>
           </li>
@@ -130,14 +175,16 @@ function Result({ a }: { a: A }) {
           <div><span>Risk per lot</span><b className="num down">{rupees(p.risk_per_lot)}</b></div>
           <div><span>Reward at T1</span><b className="num up">{rupees(p.reward_per_lot)}</b></div>
           <div><span>Reward : risk</span><b className="num">{p.reward_risk ?? "–"}</b></div>
-          <div><span>Odds spot hits T1 in {p.hours}h</span><b className="num">{pctOf(p.prob_target1)}</b></div>
+          <div><span>Odds spot hits T1 in {hrs(p.hours)}</span><b className="num">{pctOf(p.prob_target1)}</b></div>
           <div><span>Odds spot hits stop</span><b className="num">{pctOf(p.prob_stop)}</b></div>
-          <div><span>Decay if flat {p.hours}h</span><b className="num">{rupees(p.decay_if_flat_per_lot)}</b></div>
+          <div><span>Decay if flat {hrs(p.hours)}</span><b className="num">{rupees(p.decay_if_flat_per_lot)}</b></div>
         </div>
         <p className="small">Spot levels: stop {price(p.spot_stop)} · now {price(b.spot)} · T1 {price(p.spot_target1)} · T2 {price(p.spot_target2)}.
-          Typical move in {p.hours}h: ±{price(p.expected_move_pts)} pts ({pctRaw(p.expected_move_pct, 2)}).
+          Typical move in {hrs(p.hours)}: ±{price(p.expected_move_pts)} pts ({pctRaw(p.expected_move_pct, 2)}).
           {b.lots_you_can_buy != null ? ` Your capital buys up to ${b.lots_you_can_buy} lot(s).` : ""}</p>
       </section>
+
+      <Charts a={a} />
 
       {a.warnings?.length > 0 && (
         <section className="panel">
@@ -224,5 +271,36 @@ function Result({ a }: { a: A }) {
       </div>
       <p className="small" style={{ marginTop: 12 }}>Odds come from this stock&apos;s own volatility and history; they are estimates, not promises. Not financial advice. Analyzed {when(a.as_of)}.</p>
     </>
+  );
+}
+
+function Charts({ a }: { a: A }) {
+  const [tab, setTab] = useState<"under" | "option">("under");
+  const p = a.plan, ct = a.contract;
+  const under = [
+    { price: p.spot_target2, label: "T2", tone: "up" as const },
+    { price: p.spot_target1, label: "T1", tone: "up" as const },
+    { price: p.spot_stop, label: "Stop", tone: "down" as const },
+    ...(a.chart.patterns?.neckline ? [{ price: a.chart.patterns.neckline, label: "Neckline", tone: "info" as const }] : []),
+    ...(a.oi.call_wall ? [{ price: a.oi.call_wall, label: "Call wall", tone: "info" as const }] : []),
+    ...(a.oi.put_wall ? [{ price: a.oi.put_wall, label: "Put wall", tone: "info" as const }] : []),
+  ];
+  const opt = [
+    { price: p.target2, label: "T2", tone: "up" as const },
+    { price: p.target1, label: "T1", tone: "up" as const },
+    { price: p.entry, label: "Entry", tone: "info" as const },
+    { price: p.stop, label: "Stop", tone: "down" as const },
+  ];
+  return (
+    <section className="panel">
+      <div className="chart-tabs" role="tablist">
+        <button role="tab" aria-selected={tab === "under"} className={`btn small ${tab === "under" ? "primary" : "ghost"}`} onClick={() => setTab("under")}>{ct.symbol} chart</button>
+        <button role="tab" aria-selected={tab === "option"} className={`btn small ${tab === "option" ? "primary" : "ghost"}`} onClick={() => setTab("option")}>{ct.trading_symbol} chart</button>
+      </div>
+      {tab === "under"
+        ? <PriceChart key="u" instrumentKey={ct.underlying_key} title={ct.symbol} levels={under} />
+        : <PriceChart key="o" instrumentKey={ct.instrument_key} title={ct.trading_symbol} option levels={opt} />}
+      <p className="small">Dashed lines: your stop and targets{tab === "under" ? ", the chart-pattern neckline and the biggest option walls" : " for the option premium"}.</p>
+    </section>
   );
 }

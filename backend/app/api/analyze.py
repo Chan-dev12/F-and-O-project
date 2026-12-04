@@ -13,7 +13,7 @@ from sqlalchemy import select
 from ..auth import current_user
 from ..config import get_settings
 from ..db import session_scope
-from ..engine.call_analyzer import AnalyzeError, analyze_call, parse_query, template_summary
+from ..engine.call_analyzer import AnalyzeError, analyze_call, parse_query, suggest, template_summary
 from ..learning.tags import events_in_window
 from ..market.base import today_ist
 from ..models import CalendarEvent, User
@@ -36,7 +36,7 @@ class CallQuery(BaseModel):
     kind: str | None = Field(None, pattern="^(CE|PE)$")
     strike: float | None = None
     expiry: str | None = None
-    hours: float = Field(3, ge=0.5, le=6)
+    hours: float | None = Field(None, ge=0.5, le=6, description="Leave empty: rest of today's session (3 hours when closed)")
     capital: float | None = None
     explain: bool = True
 
@@ -106,6 +106,63 @@ async def expiries(symbol: str, user: User = Depends(current_user)):
         cons = (md.contracts([symbol.upper()]) or {}).get(symbol.upper()) or []
         today = today_ist()
         exps = sorted({c.expiry.isoformat() for c in cons if c.instrument_type in ("CE", "PE") and c.expiry >= today})
-        return {"symbol": symbol.upper(), "expiries": exps[:10], "lot_size": next((c.lot_size for c in cons if c.instrument_type == "CE"), None)}
+        return {"symbol": symbol.upper(), "expiries": exps, "lot_size": next((c.lot_size for c in cons if c.instrument_type == "CE"), None)}
 
     return await run_in_threadpool(work)
+
+
+@router.get("/analyze/suggest")
+async def suggestions(q: str = "", user: User = Depends(current_user)):
+    md = services().ctx(user.id).md
+    try:
+        return await run_in_threadpool(suggest, md, q)
+    except Exception as exc:
+        log.info("suggest failed for %r: %s", q, exc)
+        return {"kind": "none", "items": []}
+
+
+RANGES = {"1D": ("15m", 1), "5D": ("15m", 5), "1M": ("day", 31), "6M": ("day", 183), "1Y": ("day", 366), "5Y": ("day", 1830)}
+
+
+@router.get("/chart")
+async def chart(key: str, range: str = "6M", option: bool = False, user: User = Depends(current_user)):
+    """Past candles for an index, stock or option (option history comes from 15-minute bars)."""
+    from datetime import timedelta
+
+    import pandas as pd
+
+    from ..market.base import now_ist
+
+    if range not in RANGES:
+        raise HTTPException(400, f"range must be one of {', '.join(RANGES)}")
+    md = services().ctx(user.id).md
+    interval, days = RANGES[range]
+    is_opt = option or key.startswith("NFO|") or (key.startswith("DEMO|") and key[-2:] in ("CE", "PE"))
+
+    def work():
+        end = now_ist()
+        if interval == "15m" or is_opt:
+            span = days if interval == "15m" else min(days, 90)
+            # look back extra calendar days so weekends/holidays still leave `days` sessions
+            df = md.intraday_candles(key, end - timedelta(days=span + (4 if span <= 5 else 0)), end)
+            df = df[df["ts"] <= end] if len(df) else df
+            if len(df) and interval == "15m":
+                sessions = sorted(df["ts"].dt.date.unique())[-days:]
+                df = df[df["ts"].dt.date.isin(sessions)]
+            elif len(df):  # daily bars from 15-minute ones (options)
+                df = (df.set_index("ts").resample("1D").agg({"open": "first", "high": "max", "low": "min", "close": "last",
+                                                             "volume": "sum"}).dropna().reset_index())
+            used = "15m" if interval == "15m" else "day"
+        else:
+            df = md.daily_candles(key, max(1, int(days / 365) + 1))
+            df = df[df["ts"] >= pd.Timestamp(end - timedelta(days=days))] if len(df) else df
+            used = "day"
+        rows = [{"t": r.ts.isoformat(), "o": round(float(r.open), 2), "h": round(float(r.high), 2), "l": round(float(r.low), 2),
+                 "c": round(float(r.close), 2), "v": float(r.volume or 0)} for r in df.itertuples()]
+        return {"key": key, "range": range, "interval": used, "candles": rows}
+
+    try:
+        return await run_in_threadpool(work)
+    except Exception as exc:
+        log.info("chart failed for %s: %s", key, exc)
+        raise HTTPException(502, f"Chart data unavailable: {exc}")
