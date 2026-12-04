@@ -38,7 +38,12 @@ def parse_query(q: str) -> dict:
     out: dict = {"symbol": None, "strike": None, "kind": None, "day": None, "month": None, "expiry": None}
     # Broker format, all joined: NIFTY29DEC2627250CE  (symbol, day, month, 2-digit year, strike, CE/PE)
     compact = re.sub(r"[^A-Z0-9&\-]", "", (q or "").upper())
-    m = re.fullmatch(r"([A-Z&\-]+?)(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})(\d+(?:\.\d+)?)(CE|PE)", compact)
+    m2 = re.fullmatch(r"([A-Z&\-]+?)(\d{1,2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d+(?:\.\d+)?)(CE|PE)", compact)
+    no_year = None  # same text read WITHOUT a year: NIFTY29DEC27250CE -> 29 Dec, strike 27250
+    if m2:
+        no_year = {"strike": float(m2.group(4)), "day": int(m2.group(2)), "month": MONTHS[m2.group(3)]}
+    spaced = re.search(r"(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\s+\d", (q or "").upper())
+    m = None if spaced else re.fullmatch(r"([A-Z&\-]+?)(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})(\d+(?:\.\d+)?)(CE|PE)", compact)
     if m:
         sym, dd, mon, yy, strike, kind = m.groups()
         try:
@@ -46,7 +51,9 @@ def parse_query(q: str) -> dict:
         except ValueError:
             exp = None
         return {**out, "symbol": sym, "strike": float(strike), "kind": kind, "day": int(dd), "month": MONTHS[mon],
-                "expiry": exp.isoformat() if exp else None}
+                "expiry": exp.isoformat() if exp else None, "alt": no_year}
+    if m2:
+        return {**out, "symbol": m2.group(1), "kind": m2.group(5), **no_year}
     toks = re.findall(r"\d{4}-\d{2}-\d{2}|[A-Za-z&\-]+|\d+(?:\.\d+)?", (q or "").upper())
     for t in toks:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", t):
@@ -169,7 +176,7 @@ def _intraday(md: MarketData, ukey: str, daily: pd.DataFrame) -> dict:
 def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, hours: float, *,
                  expiry: str | None = None, day: int | None = None, month: int | None = None,
                  history_years: int = 6, rate: float = 0.065, news: list[dict] | None = None,
-                 events: list[dict] | None = None, capital: float | None = None) -> dict:
+                 events: list[dict] | None = None, capital: float | None = None, alt: dict | None = None) -> dict:
     symbol = symbol.upper().strip()
     kind = (kind or "CE").upper()
     if not hours:
@@ -184,6 +191,10 @@ def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, h
     if len(daily) < 260:
         raise AnalyzeError(f"Only {len(daily)} daily candles for {symbol}; need about a year of history.")
     spot_guess = md.ltp([ukey]).get(ukey) or float(daily["close"].iloc[-1])
+    if alt and strike:
+        listed = {c.strike for c in cons if c.instrument_type == kind}
+        if strike not in listed and alt.get("strike") in listed:  # "27250" was the strike, not year 27 + strike 250
+            strike, expiry, day, month = alt["strike"], None, alt.get("day"), alt.get("month")
     c = pick_contract(cons, kind, strike, spot_guess, today, expiry, day, month)
     chain: ChainSnapshot = md.option_chain(symbol, ukey, c.expiry)
     q = next((x for x in chain.quotes if x.instrument_key == c.instrument_key), None)

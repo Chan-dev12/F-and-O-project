@@ -73,7 +73,7 @@ async def analyze(body: CallQuery, user: User = Depends(current_user)):
     def work() -> dict:
         a = analyze_call(md, symbol, kind, body.strike or p["strike"], body.hours, expiry=body.expiry or p["expiry"],
                          day=p["day"], month=p["month"], history_years=s.history_years, rate=s.risk_free_rate,
-                         news=_news(symbol), events=_events(symbol, 3), capital=body.capital)
+                         news=_news(symbol), events=_events(symbol, 3), capital=body.capital, alt=p.get("alt"))
         a["summary"], a["summary_by"] = template_summary(a), "rules"
         if body.explain and svc.brains.pool:
             data = {k: a[k] for k in ("contract", "market_open", "basics", "plan", "intraday", "score", "verdict", "reasons", "warnings")}
