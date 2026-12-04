@@ -161,12 +161,24 @@ def adopt_orphans(db: Session, u: User) -> None:
 
 def bootstrap_admin() -> None:
     s = get_settings()
+    if temporary_database():
+        log.warning("DATABASE_URL is not a Postgres database: users, debates and the journal are stored in a "
+                    "SQLite file that this host erases on every redeploy. Set DATABASE_URL (e.g. Neon Postgres).")
     if not (s.admin_username and s.admin_password):
         return
     with session_scope() as db:
         if db.scalar(select(User.id)) is None:
             create_user(db, s.admin_username, s.admin_password, is_admin=True)
             log.info("created admin user %s", s.admin_username)
+
+
+def temporary_database() -> bool:
+    """True when users live in a SQLite file on a host that wipes its disk on every deploy (Render, Railway, Fly...)."""
+    import os
+    s = get_settings()
+    if s.is_postgres:
+        return False
+    return any(os.getenv(k) for k in ("RENDER", "RAILWAY_ENVIRONMENT", "FLY_APP_NAME", "K_SERVICE", "DYNO"))
 
 
 def needs_setup(db: Session) -> bool:
