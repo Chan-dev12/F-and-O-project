@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -17,16 +18,18 @@ from ..engine.call_analyzer import AnalyzeError, analyze_call, parse_query, sugg
 from ..learning.tags import events_in_window
 from ..market.base import today_ist
 from ..models import CalendarEvent, User
-from ..news import news_for_symbol
+from ..news import news_for_symbol, news_rows
+from ..engine.news_impact import INDICES
 from ..state import services
 
 log = logging.getLogger(__name__)
 router = APIRouter()
 
 ANALYST = """You are a careful Indian F&O analyst. You get a computed analysis of ONE option the user is thinking of
-buying for the next few hours. Write a short plain-English brief (max 170 words) for a retail trader:
+buying for the next few hours. Write a short plain-English brief (max 200 words) for a retail trader:
 1) the verdict in one line, 2) the exact order (BUY, contract, limit price range, stop, targets, exit time),
-3) the two strongest reasons for and the strongest reason against, 4) what would cancel the idea.
+3) the two strongest reasons for and the strongest reason against, 4) the news effect: the news tilt, the chance the
+premium is higher at exit with and without news, and any event inside the window, 5) what would cancel the idea.
 Use only numbers that appear in the data. Never promise profit; say it is not financial advice in 6 words or fewer."""
 
 
@@ -60,6 +63,41 @@ def _news(symbol: str) -> list[dict]:
         return []
 
 
+def _news_inputs(symbol: str) -> tuple[list[dict], list[dict]]:
+    """Recent headlines for the impact model (up to 12) and the stored history used to measure past reactions."""
+    sym = symbol.upper()
+    try:
+        recent = news_rows(48, sym, "medium", 200)
+        mine = [r for r in recent if sym in r["symbols"]]
+        market = [r for r in recent if r["scope"] == "market" and r not in mine]
+        history = [r for r in news_rows(24 * 14, sym, "medium", 600) if sym in r["symbols"]
+                   or (sym in INDICES and r["scope"] == "market")]
+        return (mine[:8] + market[:4])[:12], history
+    except Exception as exc:
+        log.info("news history unavailable: %s", exc)
+        return [], []
+
+
+def _calendar(symbol: str, days_ahead: int = 14) -> tuple[list[dict], dict]:
+    """Upcoming events for this symbol (and market-wide ones), and past dates of each kind for move history."""
+    sym = symbol.upper()
+    today = today_ist()
+    try:
+        with session_scope() as db:
+            rows = db.scalars(select(CalendarEvent).where(CalendarEvent.symbol.in_([sym, "*"]))).all()
+            up, past = [], {}
+            for r in rows:
+                if today <= r.date <= today + timedelta(days=days_ahead):
+                    up.append({"symbol": r.symbol, "date": r.date.isoformat(), "kind": r.kind, "note": r.note})
+                elif r.date < today:
+                    past.setdefault(r.kind, []).append(r.date)
+        up.sort(key=lambda e: e["date"])
+        return up[:10], past
+    except Exception as exc:
+        log.info("calendar unavailable: %s", exc)
+        return [], {}
+
+
 @router.post("/analyze/call")
 async def analyze(body: CallQuery, user: User = Depends(current_user)):
     p = parse_query(body.q or "")
@@ -71,15 +109,26 @@ async def analyze(body: CallQuery, user: User = Depends(current_user)):
     md = svc.ctx(user.id).md
 
     def work() -> dict:
+        if s.news_enabled and svc.news:
+            try:
+                svc.news.fetch_symbol(symbol)  # fresh headlines for this exact stock/index
+            except Exception as exc:
+                log.info("on-demand news failed: %s", exc)
+        recent, history = _news_inputs(symbol)
+        upcoming, past_dates = _calendar(symbol)
         a = analyze_call(md, symbol, kind, body.strike or p["strike"], body.hours, expiry=body.expiry or p["expiry"],
                          day=p["day"], month=p["month"], history_years=s.history_years, rate=s.risk_free_rate,
-                         news=_news(symbol), events=_events(symbol, 3), capital=body.capital, alt=p.get("alt"))
+                         news=recent or _news(symbol), events=_events(symbol, 3), capital=body.capital, alt=p.get("alt"),
+                         news_history=history, upcoming=upcoming, past_event_dates=past_dates)
         a["summary"], a["summary_by"] = template_summary(a), "rules"
         if body.explain and svc.brains.pool:
             data = {k: a[k] for k in ("contract", "market_open", "basics", "plan", "intraday", "score", "verdict", "reasons", "warnings")}
             data["chart"] = {k: a["chart"][k] for k in ("trend", "patterns", "fired_for", "fired_against")}
             data["oi"] = {k: a["oi"].get(k) for k in ("pcr", "max_pain", "call_wall", "put_wall", "bias")}
             data["news"] = [{"title": n["title"], "impact": n["impact"], "direction": n["direction"]} for n in a["news"][:5]]
+            ni = a["news_impact"]
+            data["news_impact"] = {k: ni[k] for k in ("tilt_label", "drift_pct", "prob", "verdict", "why")}
+            data["upcoming_events"] = [{k: e[k] for k in ("date", "name", "typical_move_pct", "in_window")} for e in ni["upcoming"]]
             data["events"] = a["events"]
             try:
                 text = svc.brains.pool.stream(ANALYST, json.dumps(data, default=str), "analyst", lambda e: None)
