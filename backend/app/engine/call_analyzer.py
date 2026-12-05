@@ -18,10 +18,11 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import pandas as pd
 
-from ..market.base import IST, ChainSnapshot, Contract, MarketData, market_open, now_ist, today_ist
+from ..market.base import IST, add_trading_days, ChainSnapshot, Contract, MarketData, market_open, now_ist, today_ist
 from . import indicators as ind
 from .lab import analyze_underlying
 from .oi import analyze_oi
+from .news_impact import news_impact, session_day_for
 from .pricing import bs_price
 
 MONTHS = {m: i for i, m in enumerate(["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], 1)}
@@ -176,7 +177,9 @@ def _intraday(md: MarketData, ukey: str, daily: pd.DataFrame) -> dict:
 def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, hours: float, *,
                  expiry: str | None = None, day: int | None = None, month: int | None = None,
                  history_years: int = 6, rate: float = 0.065, news: list[dict] | None = None,
-                 events: list[dict] | None = None, capital: float | None = None, alt: dict | None = None) -> dict:
+                 events: list[dict] | None = None, capital: float | None = None, alt: dict | None = None,
+                 news_history: list[dict] | None = None, upcoming: list[dict] | None = None,
+                 past_event_dates: dict | None = None) -> dict:
     symbol = symbol.upper().strip()
     kind = (kind or "CE").upper()
     if not hours:
@@ -338,11 +341,26 @@ def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, h
     if cal_days <= 1:
         add(-0.5, "Expiry day/next day: premium can collapse very fast.")
     news = news or []
-    for n in news[:6]:
-        if n.get("direction") in ("bullish", "bearish") and n.get("impact") in ("high", "medium"):
-            w = 0.6 if n["impact"] == "high" else 0.3
-            add(w if (n["direction"] == "bullish") == (direction == 1) else -w, f"News ({n['impact']}): {n['title'][:110]}")
     events = events or []
+
+    def prem(spot_frac: float, h: float) -> float:
+        t = max(t_now - h / SESSION_HOURS * (7 / 5) / 365, 0.1 / 365)
+        return max(bs_price(spot * (1 + spot_frac), c.strike, t, rate, iv, kind) + adj, 0.05)
+
+    impact = news_impact(
+        symbol=symbol, kind=kind, news=news, history=news_history or [], upcoming=upcoming or events,
+        past_event_dates=past_event_dates or {}, daily=daily, spot=spot, sigma_h=sigma_h, hours=hours, entry=entry,
+        lot=lot, expiry=c.expiry, prem=prem, target1=prem_t1, now=now_ist(),
+        session_day=session_day_for(now_ist(), is_open, add_trading_days))
+    pw, pn = impact["prob"]["higher_with_news"], impact["prob"]["higher_without_news"]
+    if impact["tilt_label"] != "neutral" and pw is not None and pn is not None:
+        shift = (pw - pn) * 100
+        add(round(max(min(shift / 5, 1.5), -1.5), 2),
+            f"News tilt is {impact['tilt_label']} ({impact['headlines']} headlines): odds this premium is higher at exit move "
+            f"from {pn * 100:.0f}% to {pw * 100:.0f}%.")
+    if impact["events_in_window"]:
+        ev = next(e for e in impact["upcoming"] if e["in_window"])
+        add(-0.3, f"{ev['name']} falls in your window (typical move ±{ev['typical_move_pct']}%): bigger swings both ways.")
     warnings = [f"{e['date']}: {e.get('kind', 'event')} {('- ' + e['note']) if e.get('note') else ''}".strip() for e in events]
     if not is_open:
         warnings.insert(0, "Market is closed: prices are from the last session. Gaps at 9:15 can move the premium a lot.")
@@ -370,6 +388,7 @@ def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, h
         "oi": oi,
         "news": news,
         "events": events,
+        "news_impact": impact,
         "warnings": warnings,
         "score": score, "verdict": verdict, "reasons": reasons,
         "expiries": sorted({x.expiry.isoformat() for x in cons if x.instrument_type == kind and x.expiry >= today})[:8],
@@ -390,6 +409,10 @@ def template_summary(a: dict) -> str:
         f"One lot is {b['lot_size']} qty and costs ₹{b['cost_per_lot']:,.0f}; risk ₹{p['risk_per_lot']:,.0f} to make ₹{p['reward_per_lot']:,.0f} at target 1.",
         f"Odds the spot reaches target 1 in {p['hours']:g}h: about {(p['prob_target1'] or 0) * 100:.0f}% (stop: {(p['prob_stop'] or 0) * 100:.0f}%).",
     ]
+    ni = a.get("news_impact") or {}
+    if ni.get("prob", {}).get("higher_with_news") is not None:
+        lines.append(f"News: {ni['tilt_label']}; chance the premium is higher at exit {ni['prob']['higher_with_news'] * 100:.0f}% "
+                     f"({ni['verdict'].lower()}).")
     if a["reasons"]:
         lines.append("Main reason: " + a["reasons"][0]["text"])
     return " ".join(lines)

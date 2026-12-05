@@ -7,6 +7,7 @@ import { useDesk } from "@/components/Shell";
 import PriceChart from "@/components/PriceChart";
 
 type A = any;
+const signed = (x: number) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${rupees(Math.abs(x))}`;
 const hrs = (h: number) => (h >= 1 ? `${Math.round(h * 10) / 10}h` : `${Math.round(h * 60)} min`);
 
 const EXAMPLES = ["NIFTY 24500 CE", "BANKNIFTY PE", "RELIANCE 1400 CE 30 DEC", "HDFCBANK CALL"];
@@ -184,6 +185,8 @@ function Result({ a }: { a: A }) {
           {b.lots_you_can_buy != null ? ` Your capital buys up to ${b.lots_you_can_buy} lot(s).` : ""}</p>
       </section>
 
+      <NewsImpact a={a} />
+
       <Charts a={a} />
 
       {a.warnings?.length > 0 && (
@@ -249,25 +252,6 @@ function Result({ a }: { a: A }) {
           {a.oi.reasons?.length > 0 && <ul className="plain small">{a.oi.reasons.map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>}
         </section>
 
-        <section className="panel">
-          <h2>News (last 48 hours)</h2>
-          {a.news.length === 0 && <p className="small">No important headlines found. Use “Refresh news” on the News & events page if it has been a while.</p>}
-          <ul className="plain">
-            {a.news.map((n: any) => (
-              <li key={n.id}>
-                <a href={n.link} target="_blank" rel="noreferrer">{n.title}</a>
-                <div className="small">{n.source} · {when(n.published_at)} · {n.impact} impact · {n.direction}</div>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="panel">
-          <h2>Upcoming events</h2>
-          {a.events.length === 0 ? <p className="small">Nothing on the calendar for the next 3 trading days.</p> : (
-            <ul className="plain">{a.events.map((e: any, i: number) => <li key={i}><b>{e.date}</b> {e.kind} {e.note ? `– ${e.note}` : ""}</li>)}</ul>
-          )}
-        </section>
       </div>
       <p className="small" style={{ marginTop: 12 }}>Odds come from this stock&apos;s own volatility and history; they are estimates, not promises. Not financial advice. Analyzed {when(a.as_of)}.</p>
     </>
@@ -301,6 +285,81 @@ function Charts({ a }: { a: A }) {
         ? <PriceChart key="u" instrumentKey={ct.underlying_key} title={ct.symbol} levels={under} />
         : <PriceChart key="o" instrumentKey={ct.instrument_key} title={ct.trading_symbol} option levels={opt} />}
       <p className="small">Dashed lines: your stop and targets{tab === "under" ? ", the chart-pattern neckline and the biggest option walls" : " for the option premium"}.</p>
+    </section>
+  );
+}
+
+function NewsImpact({ a }: { a: A }) {
+  const ni = a.news_impact;
+  if (!ni) return null;
+  const pc = (x?: number | null) => (x == null ? "–" : `${Math.round(x * 100)}%`);
+  const pr = ni.prob;
+  const tone = ni.verdict.startsWith("Likely to go higher") ? "working" : ni.verdict.startsWith("Likely to go lower") ? "bad" : "weak";
+  const shift = pr.higher_with_news != null && pr.higher_without_news != null ? Math.round((pr.higher_with_news - pr.higher_without_news) * 100) : 0;
+  const ago = (h: number | null) => (h == null ? "" : h < 1 ? `${Math.round(h * 60)} min ago` : h < 48 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`);
+  return (
+    <section className="panel">
+      <div className="panel-title">
+        <h2>News impact on this call</h2>
+        <span className={`chip ${tone}`}>{ni.verdict}</span>
+      </div>
+      <p style={{ marginTop: 4 }}>{ni.why}</p>
+      <div className="figs news-figs">
+        <div><span>Premium higher at exit</span><b className="num">{pc(pr.higher_with_news)}</b>
+          <small className="small">{shift === 0 ? "news adds no edge" : `news ${shift > 0 ? "adds" : "takes away"} ${Math.abs(shift)}% (${pc(pr.higher_without_news)} without news)`}</small></div>
+        <div><span>Premium up 20%+</span><b className="num">{pc(pr.up_20pct)}</b></div>
+        <div><span>Hits target 1</span><b className="num">{pc(pr.reach_target1)}</b></div>
+        <div><span>News tilt</span><b className={ni.tilt_label === "bullish" ? "up" : ni.tilt_label === "bearish" ? "down" : ""}>{ni.tilt_label}</b>
+          <small className="small num">{ni.drift_pts ? `expected nudge ${ni.drift_pts > 0 ? "+" : ""}${ni.drift_pts} pts` : "no nudge"}</small></div>
+        <div><span>Break-even move</span><b className="num">{ni.prob.breakeven_move_pct != null ? pctRaw(ni.prob.breakeven_move_pct, 2) : "–"}</b>
+          <small className="small">spot move needed to beat time decay</small></div>
+      </div>
+      <p className="small">How strong news is here: {ni.alpha_basis}.</p>
+
+      <h3>Past news (last 48 hours)</h3>
+      {ni.items.length === 0 ? <p className="small">No medium or high impact headlines found for this symbol or the market.</p> : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>When</th><th>Headline</th><th>About</th><th>Impact</th><th>Direction</th><th className="num">Effect on 1 lot</th></tr></thead>
+            <tbody>
+              {ni.items.map((n: any, i: number) => (
+                <tr key={i}>
+                  <td className="small">{ago(n.age_hours)}</td>
+                  <td><a href={n.link} target="_blank" rel="noreferrer">{n.title}</a><div className="small">{n.source}{n.why ? ` · ${n.why}` : ""}</div></td>
+                  <td className="small">{n.about}</td>
+                  <td>{n.impact}</td>
+                  <td className={n.direction === "bullish" ? "up" : n.direction === "bearish" ? "down" : ""}>{n.direction}</td>
+                  <td className={`num ${n.effect === "helps" ? "up" : n.effect === "hurts" ? "down" : ""}`}>
+                    {n.premium_per_lot ? signed(n.premium_per_lot) : "–"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <h3>Upcoming events (next 2 weeks)</h3>
+      {ni.upcoming.length === 0 ? <p className="small">Nothing on the calendar for this symbol or the market. Add one on the News &amp; events page.</p> : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Date</th><th>Event</th><th className="num">Typical move</th><th className="num">If it goes your way</th><th className="num">If it goes against</th></tr></thead>
+            <tbody>
+              {ni.upcoming.map((e: any, i: number) => (
+                <tr key={i}>
+                  <td>{e.date}{e.in_window ? <span className="chip weak" style={{ marginLeft: 6 }}>in your window</span> : e.days_away > 0 ? <div className="small">in {e.days_away} day{e.days_away > 1 ? "s" : ""}</div> : null}</td>
+                  <td>{e.name}{e.note ? <div className="small">{e.note}</div> : null}{e.note_iv ? <div className="small">{e.note_iv}</div> : null}</td>
+                  <td className="num">±{pctRaw(e.typical_move_pct, 2)}<div className="small">±{price(e.typical_move_pts)} pts · {e.basis}</div></td>
+                  <td className="num up">{e.premium_if_up_per_lot != null ? signed(e.premium_if_up_per_lot) : "–"}</td>
+                  <td className="num down">{e.premium_if_down_per_lot != null ? signed(e.premium_if_down_per_lot) : "–"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="small">Probabilities reprice this option at the end of your window (time decay included) across the range of moves the
+        price usually makes, nudged by the news. They are estimates from data, not promises.</p>
     </section>
   );
 }

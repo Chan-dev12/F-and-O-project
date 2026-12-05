@@ -101,3 +101,19 @@ def test_gemini_classification_is_used_when_available():
     items = [{"title": "Infosys results date set", "source": "ET", "published_at": NOW, "region": "stock"}]
     out = classify_gemini(Pool(), items, ["INFY"])
     assert out[0]["symbols"] == ["INFY"] and out[0]["event_date"].isoformat() == "2027-01-15" and out[0]["classified_by"] == "gemini"
+
+
+def test_fetch_symbol_pulls_and_tags_headlines_once(client):
+    calls = []
+
+    def fake_get(url):
+        calls.append(url)
+        return rss([("Acmeco shares jump after big order win", "Mint", 3), ("Acmeco slides on weak guidance", "ET", 5)])
+
+    svc = NewsService(Settings(universe="INFY"), pool=None, telegram=None, http_get=fake_get)
+    assert svc.fetch_symbol("ACMECO") == 2
+    from app.news import news_rows
+    rows = [r for r in news_rows(48, "ACMECO", "low", 50) if "ACMECO" in r["symbols"]]
+    assert len(rows) == 2 and {r["direction"] for r in rows} == {"bullish", "bearish"}
+    n = len(calls)
+    assert svc.fetch_symbol("ACMECO") == 0 and len(calls) == n  # cached for 30 minutes
