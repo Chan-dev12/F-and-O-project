@@ -229,6 +229,7 @@ class NewsService:
         self._stop = threading.Event()
         self.last_refresh: str | None = None
         self.last_error: str | None = None
+        self._sym_fetched: dict[str, datetime] = {}
 
     # ------------------------------------------------------------ fetching
     def _http_get(self, url: str) -> str:
@@ -300,6 +301,57 @@ class NewsService:
         self.last_error = "; ".join(errors[:3]) if errors else None
         return {"ok": True, "fetched": len(fetched), "new": len(new), "events_added": added_events, "alerts": alerts,
                 "classified_by": "gemini" if self.pool else "rules", "errors": errors[:5]}
+
+    def fetch_symbol(self, symbol: str, max_age_minutes: int = 30) -> int:
+        """Pull fresh headlines for one stock/index on demand (for Analyze a call). Returns how many were new.
+
+        Skipped if this symbol was fetched recently, so repeated searches don't hammer the news feed."""
+        sym = symbol.upper()
+        now = datetime.now(timezone.utc)
+        last = self._sym_fetched.get(sym)
+        if last and (now - last).total_seconds() < max_age_minutes * 60:
+            return 0
+        self._sym_fetched[sym] = now
+        name = NAMES.get(sym, sym)
+        queries = [f"{name} shares", f"{name} stock news"] if sym not in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY") \
+            else [f"{name} outlook today", f"{name} market"]
+        fetched, seen = [], set()
+        for q in queries:
+            url = f"{self.s.news_rss_url}?q={quote(q + ' when:3d')}&hl=en-IN&gl=IN&ceid=IN:en"
+            try:
+                for it in parse_rss(self._get(url), limit=10):
+                    k = _key(it["title"])
+                    if k not in seen:
+                        seen.add(k)
+                        fetched.append({**it, "key": k, "region": "stock", "query": q[:80]})
+            except Exception as exc:
+                log.info("news for %s failed: %s", sym, exc)
+        fetched = [f for f in fetched if f["published_at"] >= now - timedelta(days=3)]
+        if not fetched:
+            return 0
+        universe = list(dict.fromkeys([sym, *self.s.universe_list]))
+        with session_scope() as db:
+            known = set(db.scalars(select(NewsItem.key).where(NewsItem.key.in_([f["key"] for f in fetched]))).all())
+        new = [f for f in fetched if f["key"] not in known]
+        labels: list[dict | None] = [None] * len(new)
+        if self.pool and new:
+            try:
+                labels = classify_gemini(self.pool, new[:40], universe) + [None] * max(0, len(new) - 40)
+            except Exception as exc:
+                log.info("gemini news labels failed: %s", exc)
+        with session_scope() as db:
+            for it, lab in zip(new, labels):
+                by_rules = lab is None
+                lab = lab or classify_rules(it, universe)
+                # it came from a search for this name, so unless Gemini judged it market-wide, it is about this stock
+                if sym not in (lab.get("symbols") or []) and (by_rules or lab.get("scope") != "market"):
+                    lab = {**lab, "symbols": [sym, *(lab.get("symbols") or [])][:5], "scope": "stock"}
+                row = NewsItem(key=it["key"], title=it["title"], link=it["link"], source=it["source"],
+                               published_at=it["published_at"], region="stock", query=it["query"], **lab)
+                db.add(row)
+                db.flush()
+                self._to_calendar(db, row)
+        return len(new)
 
     def _to_calendar(self, db, row: NewsItem) -> int:
         if not row.event_date or row.event_date < today_ist() or row.impact not in ("high", "medium"):
