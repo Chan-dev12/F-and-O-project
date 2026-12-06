@@ -182,6 +182,13 @@ class Settings(BaseSettings):
     def angel_configured(self) -> bool:
         return bool(self.angel_api_key and self.angel_client_code and self.angel_mpin and self.angel_totp_secret)
 
+    @field_validator("telegram_bot_token", "angel_api_key", "angel_client_code", "angel_totp_secret", "gemini_api_keys",
+                     "app_api_key", "secret_key", mode="before", check_fields=False)
+    @classmethod
+    def _strip_pasted_whitespace(cls, v):
+        """Keys pasted into a dashboard often carry a trailing newline or space, which breaks URLs and logins."""
+        return v.strip() if isinstance(v, str) else v
+
     @field_validator("telegram_chat_id", mode="before")
     @classmethod
     def _chat_id_is_a_number(cls, v):
