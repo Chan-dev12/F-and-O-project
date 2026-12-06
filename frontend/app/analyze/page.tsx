@@ -83,7 +83,13 @@ export default function AnalyzeCall() {
     try {
       setSugOpen(false);
       const res = await post<A>("/analyze/call", { q: query, expiry: expiry || undefined, capital: capital || undefined });
-      setA(res);
+      setA({ ...res, brief_loading: !!res.brief_available });
+      if (res.brief_available) {
+        // numbers first; Gemini's written brief follows a few seconds later
+        post<{ summary: string }>("/analyze/brief", { analysis: res })
+          .then((b) => setA((cur: A) => (cur && cur.as_of === res.as_of ? { ...cur, summary: b.summary || cur.summary, summary_by: b.summary ? "gemini" : cur.summary_by, brief_loading: false } : cur)))
+          .catch(() => setA((cur: A) => (cur && cur.as_of === res.as_of ? { ...cur, brief_loading: false } : cur)));
+      }
     } catch (e2: any) { setErr(e2.message); }
     setBusy(false);
   }
@@ -140,7 +146,7 @@ export default function AnalyzeCall() {
         </div>
         <div className="small">Try: {EXAMPLES.map((x) => <button key={x} type="button" className="btn ghost small" onClick={() => { setQ(x); setExpiry(""); run(undefined, x); }}>{x}</button>)}</div>
         {err && <p className="down" role="alert">{err}</p>}
-        {busy && <p className="small">Reading the chart, the option chain and the news. This takes 5-20 seconds.</p>}
+        {busy && <p className="small">Reading the chart, the option chain and the news (usually a few seconds; the very first search after the server wakes up can take up to a minute).</p>}
       </form>
 
       {a && <Result a={a} />}
@@ -172,7 +178,8 @@ function Result({ a }: { a: A }) {
             </div>
           </li>
         </ul>
-        <p className="analyst">{a.summary}{a.summary_by === "gemini" ? <span className="small"> (written by Gemini from the numbers below)</span> : null}</p>
+        <p className="analyst">{a.summary}{a.summary_by === "gemini" ? <span className="small"> (written by Gemini from the numbers below)</span> : null}
+          {a.brief_loading && <span className="small muted"> · Gemini is writing a short brief…</span>}</p>
         <div className="figs">
           <div><span>Premium now</span><b className="num">₹{price(b.premium)}</b></div>
           <div><span>Cost per lot</span><b className="num">{rupees(b.cost_per_lot)}</b></div>

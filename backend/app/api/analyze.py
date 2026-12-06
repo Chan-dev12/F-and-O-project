@@ -42,6 +42,7 @@ class CallQuery(BaseModel):
     hours: float | None = Field(None, ge=0.5, le=6, description="Leave empty: rest of today's session (3 hours when closed)")
     capital: float | None = None
     explain: bool = True
+    brief_inline: bool = False  # the page asks /analyze/brief separately so numbers show up first
 
 
 def _events(symbol: str, days: int) -> list[dict]:
@@ -109,11 +110,22 @@ async def analyze(body: CallQuery, user: User = Depends(current_user)):
     md = svc.ctx(user.id).md
 
     def work() -> dict:
+        fetcher = None
         if s.news_enabled and svc.news:
-            try:
-                svc.news.fetch_symbol(symbol)  # fresh headlines for this exact stock/index
-            except Exception as exc:
-                log.info("on-demand news failed: %s", exc)
+            # fresh headlines for this exact stock/index, fetched while the market data loads (max ~6 s wait)
+            import threading
+
+            def fetch():
+                try:
+                    svc.news.fetch_symbol(symbol)
+                except Exception as exc:
+                    log.info("on-demand news failed: %s", exc)
+
+            fetcher = threading.Thread(target=fetch, daemon=True)
+            fetcher.start()
+        md.contracts([symbol])  # warm caches in parallel with the news fetch
+        if fetcher:
+            fetcher.join(timeout=6)
         recent, history = _news_inputs(symbol)
         upcoming, past_dates = _calendar(symbol)
         a = analyze_call(md, symbol, kind, body.strike or p["strike"], body.hours, expiry=body.expiry or p["expiry"],
@@ -121,7 +133,8 @@ async def analyze(body: CallQuery, user: User = Depends(current_user)):
                          news=recent or _news(symbol), events=_events(symbol, 3), capital=body.capital, alt=p.get("alt"),
                          news_history=history, upcoming=upcoming, past_event_dates=past_dates)
         a["summary"], a["summary_by"] = template_summary(a), "rules"
-        if body.explain and svc.brains.pool:
+        a["brief_available"] = bool(svc.brains.pool)
+        if body.explain and body.brief_inline and svc.brains.pool:
             data = {k: a[k] for k in ("contract", "market_open", "basics", "plan", "intraday", "score", "verdict", "reasons", "warnings")}
             data["chart"] = {k: a["chart"][k] for k in ("trend", "patterns", "fired_for", "fired_against")}
             data["oi"] = {k: a["oi"].get(k) for k in ("pcr", "max_pain", "call_wall", "put_wall", "bias")}
@@ -215,3 +228,34 @@ async def chart(key: str, range: str = "6M", option: bool = False, user: User = 
     except Exception as exc:
         log.info("chart failed for %s: %s", key, exc)
         raise HTTPException(502, f"Chart data unavailable: {exc}")
+
+
+class BriefIn(BaseModel):
+    analysis: dict
+
+
+@router.post("/analyze/brief")
+async def brief(body: BriefIn, user: User = Depends(current_user)):
+    """Gemini's plain-English brief for an analysis the page already shows (asked separately so the page is fast)."""
+    svc = services()
+    if not svc.brains.pool:
+        raise HTTPException(400, "No Gemini key on the server.")
+    a = body.analysis
+    keys = ("contract", "market_open", "basics", "plan", "intraday", "score", "verdict", "reasons", "warnings")
+    data = {k: a.get(k) for k in keys}
+    ch = a.get("chart") or {}
+    data["chart"] = {k: ch.get(k) for k in ("trend", "patterns", "fired_for", "fired_against")}
+    data["oi"] = {k: (a.get("oi") or {}).get(k) for k in ("pcr", "max_pain", "call_wall", "put_wall", "bias")}
+    ni = a.get("news_impact") or {}
+    data["news_impact"] = {k: ni.get(k) for k in ("tilt_label", "drift_pct", "prob", "verdict", "why")}
+    data["upcoming_events"] = [{k: e.get(k) for k in ("date", "name", "typical_move_pct", "in_window")} for e in ni.get("upcoming") or []]
+    data["news"] = [{"title": n.get("title"), "impact": n.get("impact"), "direction": n.get("direction")} for n in (a.get("news") or [])[:5]]
+
+    def work():
+        return svc.brains.pool.stream(ANALYST, json.dumps(data, default=str), "analyst", lambda e: None)
+
+    try:
+        text = await run_in_threadpool(work)
+    except Exception as exc:
+        raise HTTPException(502, f"Gemini could not write the brief: {exc}")
+    return {"summary": (text or "").strip()}
