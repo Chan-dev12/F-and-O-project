@@ -62,6 +62,10 @@ def init_db() -> None:
             if "user_id" not in cols:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR(32)"))
                 conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_user_id ON {table} (user_id)"))
+        # columns added to users later
+        ucols = {c["name"] for c in insp.get_columns("users")}
+        if "momentum_alerts" not in ucols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN momentum_alerts BOOLEAN DEFAULT TRUE"))
 
 
 def get_db() -> Iterator[Session]:

@@ -286,6 +286,7 @@ class User(Base):
     angel_totp_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
     orders_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     telegram_chat_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    momentum_alerts: Mapped[bool] = mapped_column(Boolean, default=True)  # premium-spike and opening alerts
 
 
 class MarketNote(Base):

@@ -55,6 +55,18 @@ class Settings(BaseSettings):
     place_stoploss_gtt: bool = True  # also create a GTT stop-loss rule after the entry order
 
     # --- Alerts (free Telegram bot) -----------------------------------------
+    # --- Momentum scanner: alerts when an option premium shoots up (plus a 9:20 opening report) ---
+    momentum_enabled: bool = True
+    momentum_interval_seconds: int = 60
+    momentum_min_pct_5m: float = 15.0     # premium up at least this % in ~5 minutes
+    momentum_min_pct_15m: float = 25.0    # ...or this % in ~15 minutes
+    momentum_min_premium: float = 5.0     # ignore penny options
+    momentum_min_lots: int = 10           # lots that must trade during the jump
+    momentum_strikes: int = 4             # strikes each side of the money, per symbol
+    momentum_cooldown_minutes: int = 30   # one alert per symbol and side in this time
+    momentum_max_symbols: int = 14
+    momentum_symbols: str = ""            # extra symbols to watch (NIFTY, BANKNIFTY and your universe are always in)
+
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""  # a number like 987654321 (NOT the bot's t.me link); per-user chats are set in the app
     trade_manager_interval_seconds: int = 30

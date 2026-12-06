@@ -109,7 +109,9 @@ export default function MySettings() {
         </div>
         <div className="stack">
           <TelegramPanel chat={chat} setChat={setChat} onSaved={(msg) => say(msg)}
-            saveChat={(v, msg) => saveSettings({ telegram_chat_id: v }, msg)} />
+            saveChat={(v, msg) => saveSettings({ telegram_chat_id: v }, msg)}
+            momentum={me.momentum_alerts !== false}
+            setMomentum={(on) => saveSettings({ momentum_alerts: on }, on ? "Momentum and opening alerts on." : "Momentum and opening alerts off.")} />
           <form className="panel" onSubmit={changePw}>
             <h2 style={{ marginBottom: 12 }}>Change password</h2>
             <div className="field"><label htmlFor="c">Current password</label><input id="c" className="input" type="password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>
@@ -173,8 +175,9 @@ function TimeSettings({ onSaved }: { onSaved: () => void }) {
   );
 }
 
-function TelegramPanel({ chat, setChat, saveChat, onSaved }: {
+function TelegramPanel({ chat, setChat, saveChat, onSaved, momentum, setMomentum }: {
   chat: string; setChat: (v: string) => void; saveChat: (v: string, msg: string) => void; onSaved: (msg: string) => void;
+  momentum: boolean; setMomentum: (on: boolean) => void;
 }) {
   const [st, setSt] = useState<{ server_token: boolean; linked: boolean; bot: string | null; problem: string | null } | null>(null);
   const [link, setLink] = useState<{ url: string; code: string; bot: string } | null>(null);
@@ -231,6 +234,16 @@ function TelegramPanel({ chat, setChat, saveChat, onSaved }: {
         </div>
       )}
       {msg && <p className="small" role="status" style={{ marginTop: 8 }}>{msg}</p>}
+      <label className="check" style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "flex-start" }}>
+        <input type="checkbox" checked={momentum} onChange={(e) => setMomentum(e.target.checked)} />
+        <span>
+          <b>Momentum and opening alerts</b>
+          <span className="small" style={{ display: "block" }}>
+            A 9:20 opening report (gaps and the biggest option gainers, with the news behind them), and an alert whenever a
+            near-the-money option jumps 15%+ in 5 minutes (or 25%+ in 15) with real lots traded, saying why.
+          </span>
+        </span>
+      </label>
       <details style={{ marginTop: 10 }}>
         <summary className="small">Enter a chat id by hand</summary>
         <form onSubmit={(e) => { e.preventDefault(); saveChat(chat.trim(), chat.trim() ? "Telegram chat saved." : "Telegram switched off."); setTimeout(load, 500); }} style={{ display: "flex", gap: 8, marginTop: 8 }}>
