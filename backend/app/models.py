@@ -130,6 +130,7 @@ class Trade(Base):
     stop: Mapped[float | None] = mapped_column(Float, nullable=True)
     target: Mapped[float | None] = mapped_column(Float, nullable=True)
     time_stop_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    time_stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # intraday exit time
     exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     exit_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     exit_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)

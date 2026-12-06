@@ -97,15 +97,8 @@ export default function MySettings() {
               </div>
             </form>
           </section>
-          <section className="panel">
-            <h2>Real orders</h2>
-            <p className="small">Orders always need a preview and the typed confirmation. They only work from the static IP registered in your SmartAPI app.</p>
-            <label className="toggle">
-              <input type="checkbox" checked={me.orders_enabled} disabled={!me.has_angel_keys && !me.is_admin}
-                     onChange={(e) => saveSettings({ orders_enabled: e.target.checked }, e.target.checked ? "Real orders allowed for your account." : "Real orders switched off.")} />
-              Allow real orders from my account {me.orders_live ? "(active)" : ""}
-            </label>
-          </section>
+          <RealOrders me={me} serverOn={!!health?.orders_enabled}
+            save={(on) => saveSettings({ orders_enabled: on }, on ? "Saved: real orders allowed for your account." : "Saved: real orders switched off.")} />
         </div>
         <div className="stack">
           <TelegramPanel chat={chat} setChat={setChat} onSaved={(msg) => say(msg)}
@@ -251,6 +244,42 @@ function TelegramPanel({ chat, setChat, saveChat, onSaved, momentum, setMomentum
           <button className="btn">Save</button>
         </form>
       </details>
+    </section>
+  );
+}
+
+function RealOrders({ me, serverOn, save }: { me: any; serverOn: boolean; save: (on: boolean) => void }) {
+  const [on, setOn] = useState<boolean>(!!me.orders_enabled);
+  const [confirm, setConfirm] = useState("");
+  useEffect(() => { setOn(!!me.orders_enabled); }, [me.orders_enabled]);
+  const canUse = me.has_angel_keys || me.is_admin;
+  const changed = on !== !!me.orders_enabled;
+  const needsWord = changed && on;
+  return (
+    <section className="panel">
+      <h2>Real orders</h2>
+      <p className="small">When this is on, the <b>Place order</b> button on a debate sends a real LIMIT order to your Angel One account
+        (always after a preview and a typed confirmation). When it is off, orders are recorded as paper trades.
+        Real orders only work from the static IP registered in your SmartAPI app.</p>
+      {!canUse && <p className="small warn-strip panel">Connect your Angel One keys above first.</p>}
+      <label className="toggle">
+        <input type="checkbox" checked={on} disabled={!canUse} onChange={(e) => { setOn(e.target.checked); setConfirm(""); }} />
+        Allow real orders from my account
+      </label>
+      <p className="small" style={{ marginTop: 6 }}>
+        Now: <b className={me.orders_live ? "down" : ""}>{me.orders_live ? "REAL orders active" : me.orders_enabled ? "allowed, but not active" : "paper only"}</b>
+        {me.orders_enabled && !serverOn && <> · the server also needs <code>ORDERS_ENABLED=true</code> in Render → Environment</>}
+      </p>
+      {needsWord && (
+        <div className="field" style={{ marginTop: 8 }}>
+          <label htmlFor="rc">Type <b>REAL</b> to confirm you understand real money will be used</label>
+          <input id="rc" className="input" value={confirm} onChange={(e) => setConfirm(e.target.value.toUpperCase())} autoComplete="off" />
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <button className="btn primary" type="button" disabled={!changed || (needsWord && confirm !== "REAL")} onClick={() => save(on)}>Save</button>
+        {changed && <button className="btn ghost" type="button" onClick={() => { setOn(!!me.orders_enabled); setConfirm(""); }}>Cancel</button>}
+      </div>
     </section>
   );
 }

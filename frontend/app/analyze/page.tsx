@@ -178,6 +178,7 @@ function Result({ a }: { a: A }) {
             </div>
           </li>
         </ul>
+        <PaperTrade a={a} />
         <p className="analyst">{a.summary}{a.summary_by === "gemini" ? <span className="small"> (written by Gemini from the numbers below)</span> : null}
           {a.brief_loading && <span className="small muted"> · Gemini is writing a short brief…</span>}</p>
         <div className="figs">
@@ -371,5 +372,68 @@ function NewsImpact({ a }: { a: A }) {
       <p className="small">Probabilities reprice this option at the end of your window (time decay included) across the range of moves the
         price usually makes, nudged by the news. They are estimates from data, not promises.</p>
     </section>
+  );
+}
+
+function PaperTrade({ a }: { a: A }) {
+  const p = a.plan, b = a.basics, ct = a.contract;
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({ lots: 1, entry: p.entry, stop: p.stop, target: p.target1 });
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<string>("");
+  const [err, setErr] = useState("");
+  const risk = (f.entry - f.stop) * b.lot_size * f.lots;
+  const reward = (f.target - f.entry) * b.lot_size * f.lots;
+  const ok = f.lots >= 1 && f.entry > 0 && f.stop > 0 && f.stop < f.entry && f.target > f.entry;
+  const exitAt = p.exit_at ? new Date(p.exit_at) : null;
+
+  async function save() {
+    setBusy(true); setErr("");
+    try {
+      const t = await post<any>("/trades", {
+        underlying: ct.symbol, instrument_key: ct.instrument_key, contract: ct.trading_symbol,
+        strategy: ct.kind === "CE" ? "BUY_CE" : "BUY_PE", mode: "paper", entry_price: Number(f.entry), lots: Number(f.lots),
+        lot_size: b.lot_size, stop: Number(f.stop), target: Number(f.target), exit_at: p.exit_at,
+        notes: `From Analyze a call: ${a.verdict} (score ${a.score}); news ${a.news_impact?.tilt_label ?? "n/a"}.`,
+      });
+      setDone(t.id); setOpen(false);
+    } catch (e: any) { setErr(e.message); }
+    setBusy(false);
+  }
+
+  if (done) return <p className="small up" style={{ marginTop: 8 }}>Paper trade saved. It is tracked live and closes itself at the stop, target or exit time. <a href="/journal">Open Journal</a></p>;
+  if (!open) return (
+    <div style={{ marginTop: 8 }}>
+      <button className="btn" type="button" onClick={() => setOpen(true)}>Log paper trade</button>
+      <span className="small" style={{ marginLeft: 8 }}>Practise this call with paper money, no real order.</span>
+    </div>
+  );
+  return (
+    <div className="panel" style={{ marginTop: 10 }}>
+      <b>Paper trade: BUY {ct.trading_symbol}</b>
+      <div className="analyze-row" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))", marginTop: 8 }}>
+        <div className="field"><label htmlFor="pl">Lots ({b.lot_size} qty each)</label>
+          <input id="pl" className="input" type="number" min={1} value={f.lots} onChange={(e) => setF({ ...f, lots: Math.max(1, Number(e.target.value) || 1) })} /></div>
+        <div className="field"><label htmlFor="pe">Entry ₹</label>
+          <input id="pe" className="input" type="number" step="0.05" value={f.entry} onChange={(e) => setF({ ...f, entry: Number(e.target.value) })} /></div>
+        <div className="field"><label htmlFor="ps">Stop ₹</label>
+          <input id="ps" className="input" type="number" step="0.05" value={f.stop} onChange={(e) => setF({ ...f, stop: Number(e.target.value) })} /></div>
+        <div className="field"><label htmlFor="pt">Target ₹</label>
+          <input id="pt" className="input" type="number" step="0.05" value={f.target} onChange={(e) => setF({ ...f, target: Number(e.target.value) })} />
+          <span className="small"><button type="button" className="btn ghost small" onClick={() => setF({ ...f, target: p.target1 })}>T1</button>
+            <button type="button" className="btn ghost small" onClick={() => setF({ ...f, target: p.target2 })}>T2</button></span></div>
+      </div>
+      <p className="small num">
+        Cost {rupees(f.entry * b.lot_size * f.lots)} · risk {rupees(risk)} · reward {rupees(reward)}
+        {exitAt ? ` · exits by ${exitAt.toLocaleString("en-IN", { weekday: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" })}` : ""}
+        {!a.market_open ? " · market closed: the entry is last session's price" : ""}
+      </p>
+      {!ok && <p className="down small">Stop must be below entry and target above entry.</p>}
+      {err && <p className="down small">{err}</p>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="btn primary" type="button" disabled={!ok || busy} onClick={save}>{busy ? "Saving…" : "Save paper trade"}</button>
+        <button className="btn ghost" type="button" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
   );
 }

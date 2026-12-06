@@ -24,12 +24,19 @@ from .agents.risk_gate import market_session
 from .config import Settings
 from .db import session_scope
 from .learning.journal import close_trade_row
-from .market.base import now_ist, today_ist
+from .market.base import IST, now_ist, today_ist
 from .market.broker import strategy_sign
 from .models import Decision, Trade, utcnow
 from .notify import Telegram, raise_alert
 
 log = logging.getLogger(__name__)
+
+
+def aware(dt):
+    """SQLite gives back naive datetimes; they are stored in UTC."""
+    from datetime import timezone
+
+    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 class TradeManager:
@@ -78,6 +85,14 @@ class TradeManager:
                 mine_w = [d for d in waits if (d.user_id or "") == uid]
                 keys = [t.instrument_key for t in mine_t if t.instrument_key] + [d.instrument_key for d in mine_w if d.instrument_key]
                 prices = C.live.snapshot(list(dict.fromkeys(keys))) if keys else {}
+                missing = [k for k in dict.fromkeys(keys) if not (prices.get(k) or {}).get("ltp")]
+                if missing:  # live feed not warmed up yet for these: ask for a quote directly
+                    try:
+                        for k, v in (C.md.ltp(missing) or {}).items():
+                            if v:
+                                prices[k] = {"ltp": v}
+                    except Exception as exc:
+                        log.info("ltp fallback failed: %s", exc)
                 got: list[dict] = []
                 for t in mine_t:
                     px = (prices.get(t.instrument_key or "") or {}).get("ltp")
@@ -133,10 +148,12 @@ class TradeManager:
                 t.stop = t.entry_price
             alert("trail", f"{name} is up 1R: protect it", f"Live {px:.2f}. Move the stop to breakeven "
                   f"({t.entry_price:.2f})" + (" - done for this paper trade." if paper else "."), "good")
-        if t.time_stop_date and today_ist() >= t.time_stop_date:
+        due = (now_ist() >= aware(t.time_stop_at)) if t.time_stop_at else (t.time_stop_date and today_ist() >= t.time_stop_date)
+        if due:
             if paper:
                 close_trade_row(db, t, px, "time", C.md)
-            alert("time", f"{name}: time stop reached", f"The planned holding period ended. Live {px:.2f}. "
+            alert("time", f"{name}: time stop reached", (f"Planned exit time {aware(t.time_stop_at).astimezone(IST):%H:%M} reached. Live {px:.2f}. " if t.time_stop_at
+                  else f"The planned holding period ended. Live {px:.2f}. ")
                   + ("Paper trade closed." if paper else "Exit as planned unless a new debate says otherwise."), "warn")
         return out
 
