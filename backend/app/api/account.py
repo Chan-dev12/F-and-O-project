@@ -194,3 +194,20 @@ def telegram_link_check(code: str, db: Session = Depends(get_db), user: User = D
 def manager_tick(user: User = Depends(current_user)):
     """Runs the trade manager once now for you (it also runs on its own every few seconds)."""
     return {"alerts": services().manager.tick(user.id)}
+
+
+@router.get("/momentum/status")
+def momentum_status(user: User = Depends(current_user)):
+    sc = getattr(services(), "scanner", None)
+    return sc.status() if sc else {"enabled": False}
+
+
+@router.post("/momentum/scan")
+def momentum_scan(user: User = Depends(current_user)):
+    """Run one scan now (admins). Works outside market hours too, which is handy for checking the setup."""
+    if not user.is_admin:
+        raise HTTPException(403, "Only an admin can run the scanner by hand.")
+    sc = getattr(services(), "scanner", None)
+    if not sc:
+        raise HTTPException(400, "The scanner is not running on this server.")
+    return {"alerts": sc.tick(), "status": sc.status()}

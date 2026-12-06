@@ -24,7 +24,7 @@ type Health = {
   telegram?: boolean;
   tape: { key: string; name: string }[];
 };
-export type Me = { id: string; username: string; is_admin: boolean; has_angel_keys: boolean; orders_enabled: boolean;
+export type Me = { id: string; username: string; is_admin: boolean; has_angel_keys: boolean; orders_enabled: boolean; momentum_alerts?: boolean;
   data_mode: string; broker: string; broker_live: boolean; orders_live: boolean; telegram: boolean; tape: { key: string; name: string }[] };
 type Quote = { ltp: number; ts: string; prev: number | null };
 type Ctx = {

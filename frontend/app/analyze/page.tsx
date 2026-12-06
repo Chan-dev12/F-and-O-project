@@ -19,6 +19,8 @@ export default function AnalyzeCall() {
   const [sugOpen, setSugOpen] = useState(false);
   const [sugIdx, setSugIdx] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [autoRun, setAutoRun] = useState<string | null>(null);
+  useEffect(() => { if (autoRun && health) { run(undefined, autoRun); setAutoRun(null); } }, [autoRun, health]); // eslint-disable-line react-hooks/exhaustive-deps
   const [expiry, setExpiry] = useState("");
   const [expiries, setExpiries] = useState<string[]>([]);
   const [capital, setCapital] = useState<number | "">("");
@@ -30,8 +32,9 @@ export default function AnalyzeCall() {
     try {
       const f = JSON.parse(localStorage.getItem("desk.form") || "null");
       if (f?.capital) setCapital(Number(f.capital));
+      const fromLink = new URLSearchParams(window.location.search).get("q");
       const last = localStorage.getItem("desk.analyze.q");
-      if (last) setQ(last);
+      if (fromLink) { setQ(fromLink); setAutoRun(fromLink); } else if (last) setQ(last);
     } catch {}
   }, []);
 

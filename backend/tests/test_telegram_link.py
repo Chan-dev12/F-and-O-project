@@ -53,3 +53,8 @@ def test_run_summary_lists_calls():
 def test_bot_link_in_chat_id_is_ignored():
     assert Settings(telegram_chat_id="t.me/Tradealyz_bot").telegram_chat_id == ""
     assert Settings(telegram_chat_id="-100123456").telegram_chat_id == "-100123456"
+
+
+def test_pasted_token_newline_is_stripped():
+    assert Settings(telegram_bot_token="123:abc\n").telegram_bot_token == "123:abc"
+    assert Settings(telegram_bot_token="  123:abc \r\n").telegram_bot_token == "123:abc"

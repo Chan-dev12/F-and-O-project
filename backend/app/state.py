@@ -20,6 +20,7 @@ class AppServices:
         self.broker, self.manager, self.telegram, self.news = broker, manager, telegram, news
         self.contexts = contexts
         self.gift = None
+        self.scanner = None
 
     def ctx(self, user_id: str | None):
         """Market data, live prices and broker for one user (see contexts.py)."""
@@ -106,8 +107,13 @@ def init_services() -> AppServices:
                     log.warning("telegram summary for run %s failed: %s", run_id, msg)
 
     _svc = AppServices(md, live, brains, graph, RunManager(graph, on_done), kind, broker, manager, tg, news, contexts)
+    from .scanner import MomentumScanner
+
+    _svc.scanner = MomentumScanner(s, contexts, tg, news)
     live.start()
     manager.start()
+    if s.momentum_enabled:
+        _svc.scanner.start()
     if s.news_enabled:
         news.start()
     from .market.giftnifty import GiftNifty
@@ -131,6 +137,8 @@ def shutdown() -> None:
             _svc.contexts.stop_all()
         if _svc.manager:
             _svc.manager.stop()
+        if getattr(_svc, "scanner", None):
+            _svc.scanner.stop()
         if _svc.news:
             _svc.news.stop()
         if _svc.gift:

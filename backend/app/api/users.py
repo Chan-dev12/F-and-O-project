@@ -35,7 +35,7 @@ def _user_dict(u: User, db: Session | None = None) -> dict:
            "created_at": u.created_at.isoformat() if u.created_at else None,
            "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
            "has_angel_keys": A.user_has_angel(u), "orders_enabled": u.orders_enabled,
-           "telegram_chat_id": bool(u.telegram_chat_id)}
+           "telegram_chat_id": bool(u.telegram_chat_id), "momentum_alerts": bool(u.momentum_alerts)}
     if db is not None:
         out["runs"] = db.scalar(select(func.count()).select_from(Run).where(Run.user_id == u.id)) or 0
         out["trades"] = db.scalar(select(func.count()).select_from(Trade).where(Trade.user_id == u.id)) or 0
@@ -152,6 +152,7 @@ def remove_broker(db: Session = Depends(get_db), user: User = Depends(A.current_
 class MySettings(BaseModel):
     telegram_chat_id: str | None = Field(default=None, max_length=40, pattern=r"^-?\d*$")
     orders_enabled: bool | None = None
+    momentum_alerts: bool | None = None
 
 
 @router.put("/me/settings")
@@ -159,6 +160,8 @@ def save_settings(body: MySettings, db: Session = Depends(get_db), user: User = 
     u = db.get(User, user.id)
     if body.telegram_chat_id is not None:
         u.telegram_chat_id = body.telegram_chat_id or None
+    if body.momentum_alerts is not None:
+        u.momentum_alerts = body.momentum_alerts
     if body.orders_enabled is not None:
         if body.orders_enabled and not A.user_has_angel(u) and not u.is_admin:
             raise HTTPException(400, "Save your Angel One keys first.")
