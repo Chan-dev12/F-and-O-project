@@ -117,3 +117,28 @@ def test_numbers_first_brief_separately(client):
     assert a["summary_by"] == "rules" and a["brief_available"] is False  # no Gemini in tests
     r = client.post("/analyze/brief", headers=h, json={"analysis": a})
     assert r.status_code == 400
+
+
+def test_paper_trade_from_analysis_exits_at_planned_time(client):
+    from datetime import datetime, timedelta
+    from app.market.base import IST
+    h = _auth(client)
+    a = client.post("/analyze/call", headers=h, json={"q": "NIFTY CE"}).json()
+    p, ct = a["plan"], a["contract"]
+    assert p["exit_at"]
+    # far stop/target so only the exit time can close it
+    body = {"underlying": ct["symbol"], "instrument_key": ct["instrument_key"], "contract": ct["trading_symbol"],
+            "strategy": "BUY_CE", "mode": "paper", "entry_price": p["entry"], "lots": 1, "lot_size": a["basics"]["lot_size"],
+            "stop": 0.05, "target": p["entry"] * 50, "exit_at": (datetime.now(IST) - timedelta(minutes=1)).isoformat()}
+    t = client.post("/trades", headers=h, json=body).json()
+    assert t["time_stop_at"] and t["status"] == "open"
+    client.post("/manager/tick", headers=h)
+    after = [x for x in client.get("/trades", headers=h).json() if x["id"] == t["id"]][0]
+    assert after["status"] == "closed" and after["exit_reason"] == "time"
+    # keep the shared test database clean for the lesson-mining tests
+    from app.db import session_scope
+    from app.models import Alert, Trade
+    from sqlalchemy import delete
+    with session_scope() as db:
+        db.execute(delete(Alert).where(Alert.trade_id == t["id"]))
+        db.execute(delete(Trade).where(Trade.id == t["id"]))

@@ -266,9 +266,16 @@ def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, h
     prem_flat = opt_at(0.0) + adj
     risk, reward = entry - prem_stop, prem_t1 - entry
     exit_by = None
+    n = now_ist()
     if is_open:
-        close_t = now_ist().replace(hour=15, minute=15, second=0, microsecond=0)
-        exit_by = min(now_ist() + timedelta(hours=hours), close_t).strftime("%H:%M")
+        start = n
+    else:  # the plan starts at the next open
+        nxt = n.date() if (n.weekday() < 5 and n.hour * 60 + n.minute < 555) else add_trading_days(n.date(), 1)
+        start = datetime(nxt.year, nxt.month, nxt.day, 9, 15, tzinfo=IST)
+    close_t = start.replace(hour=15, minute=15, second=0, microsecond=0)
+    exit_at = min(start + timedelta(hours=hours), close_t)
+    if is_open:
+        exit_by = exit_at.strftime("%H:%M")
     plan = {
         "side": "BUY", "hours": hours,
         "entry": _r(entry), "entry_low": _r(q.bid if have_book else entry * 0.99), "entry_high": _r(entry if have_book else entry * 1.01),
@@ -279,7 +286,7 @@ def analyze_call(md: MarketData, symbol: str, kind: str, strike: float | None, h
         "reward_risk": _r(reward / risk, 2) if risk > 0 else None,
         "decay_if_flat": _r(entry - prem_flat), "decay_if_flat_per_lot": _r((entry - prem_flat) * lot, 0),
         "prob_target1": _r(_touch_prob(sp_t1, sigma_h, hours), 3), "prob_stop": _r(_touch_prob(sp_stop, sigma_h, hours), 3),
-        "exit_by": exit_by,
+        "exit_by": exit_by, "exit_at": exit_at.isoformat(timespec="minutes"),
         "entry_note": ("Live order book: place a LIMIT buy between bid and ask." if have_book and is_open else
                        "Market is closed, so these are last-session prices. Re-check the premium after 9:15 before entering;"
                        " if it opens far away, re-run this analysis."),

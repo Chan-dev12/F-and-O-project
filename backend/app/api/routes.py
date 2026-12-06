@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from anyio import to_thread
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -309,6 +309,7 @@ class TradeIn(BaseModel):
     stop: float | None = None
     target: float | None = None
     time_stop_days: int | None = None
+    exit_at: datetime | None = None  # intraday plan: square off at this time (paper trades close automatically)
     notes: str | None = None
 
 
@@ -323,6 +324,8 @@ def _trade_dict(t: Trade) -> dict:
             "instrument_key": t.instrument_key, "contract": t.contract, "strategy": t.strategy, "setup_id": t.setup_id,
             "mode": t.mode, "entry_price": t.entry_price, "lots": t.lots, "lot_size": t.lot_size, "stop": t.stop,
             "target": t.target, "time_stop_date": t.time_stop_date.isoformat() if t.time_stop_date else None,
+            "time_stop_at": (t.time_stop_at if t.time_stop_at.tzinfo else t.time_stop_at.replace(tzinfo=timezone.utc)).isoformat()
+            if t.time_stop_at else None,
             "exit_price": t.exit_price, "exit_time": t.exit_time.isoformat() if t.exit_time else None,
             "exit_reason": t.exit_reason, "status": t.status, "charges": t.charges, "pnl": t.pnl, "r_multiple": t.r_multiple,
             "tags": t.tags, "overrode_verdict": t.overrode_verdict, "notes": t.notes}
@@ -340,13 +343,16 @@ def create_trade(body: TradeIn, db: Session = Depends(get_db), user: User = Depe
         tags.append(f"override:judge_{d.decision.lower()}")
         if (d.verdict or {}).get("unresolved_fatal"):
             tags.append("betrayer:fatal_ignored")
-    hold = body.time_stop_days or (d.time_stop_days if d else None) or 3
+    if body.exit_at and body.exit_at.tzinfo is None:
+        body.exit_at = body.exit_at.replace(tzinfo=IST)
+    hold = body.time_stop_days if body.time_stop_days is not None else ((d.time_stop_days if d else None) or 3)
     t = Trade(user_id=user.id, decision_id=body.decision_id, underlying=body.underlying.upper(), instrument_key=body.instrument_key,
               contract=body.contract, strategy=body.strategy, setup_id=d.setup_id if d else None, mode=body.mode,
               entry_price=body.entry_price, lots=body.lots, lot_size=body.lot_size,
               stop=body.stop if body.stop is not None else (d.stop if d else None),
               target=body.target if body.target is not None else (d.target if d else None),
-              time_stop_date=add_trading_days(today_ist(), hold), tags=sorted(set(tags)), overrode_verdict=override,
+              time_stop_date=body.exit_at.astimezone(IST).date() if body.exit_at else add_trading_days(today_ist(), hold),
+              time_stop_at=body.exit_at.astimezone(timezone.utc) if body.exit_at else None, tags=sorted(set(tags)), overrode_verdict=override,
               notes=body.notes)
     db.add(t)
     db.commit()
