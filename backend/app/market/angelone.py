@@ -65,6 +65,63 @@ def split_key(key: str) -> tuple[str, str]:
     return exch, token
 
 
+_MASTER: dict = {"day": None, "contracts": {}, "names": set(), "tsym": {}, "eq": {}}
+_MASTER_LOCK = threading.Lock()
+_CANDLES: dict[tuple, pd.DataFrame] = {}
+
+
+def _parse_master(path: str) -> dict:
+    """Every NFO future/option grouped by underlying, plus the spot key of each underlying (one pass)."""
+    index_names = {v[0].upper(): k for k, v in INDEX_SPOT.items()}
+    eq: dict[str, str] = {}
+    spot_idx: dict[str, str] = {}
+    tsym: dict[str, str] = {}
+    rows: list[dict] = []
+    names: set[str] = set()
+    with open(path, "rb") as fh:
+        for it in ijson.items(fh, "item"):
+            seg, itype = it.get("exch_seg"), it.get("instrumenttype", "")
+            sym = str(it.get("symbol", ""))
+            if seg == "NSE" and itype == "AMXIDX" and sym.upper() in index_names:
+                spot_idx[index_names[sym.upper()]] = f"NSE|{it['token']}"
+                tsym[f"NSE|{it['token']}"] = sym
+            elif seg == "NSE" and sym.endswith("-EQ"):
+                name = str(it.get("name", "")).upper()
+                key = f"NSE|{it['token']}"
+                eq.setdefault(name, key)
+                tsym[key] = sym
+            elif seg == "NFO" and itype in ("OPTSTK", "OPTIDX", "FUTSTK", "FUTIDX"):
+                names.add(str(it.get("name", "")).upper())
+                rows.append({k: it.get(k) for k in ("name", "expiry", "instrumenttype", "symbol", "token", "strike", "lotsize")})
+    for k, (_, token) in INDEX_SPOT.items():  # fall back to well-known index tokens
+        spot_idx.setdefault(k, f"NSE|{token}")
+    spot = {**eq, **spot_idx}
+    found: dict[str, list[Contract]] = {}
+    for n in names:
+        if n in eq and n not in INDEX_SPOT:
+            found[n] = [Contract(instrument_key=eq[n], trading_symbol=n, underlying_symbol=n, underlying_key=eq[n],
+                                 instrument_type="EQ", expiry=date(2099, 12, 31), strike=None, lot_size=1)]
+        else:
+            found[n] = []
+    for it in rows:
+        name = str(it["name"]).upper()
+        try:
+            expiry = datetime.strptime(str(it["expiry"]), "%d%b%Y").date()
+        except ValueError:
+            continue
+        itype = it["instrumenttype"]
+        sym = str(it["symbol"])
+        kind = "FUT" if itype.startswith("FUT") else ("CE" if sym.endswith("CE") else "PE")
+        key = f"NFO|{it['token']}"
+        tsym[key] = sym
+        found[name].append(Contract(
+            instrument_key=key, trading_symbol=sym, underlying_symbol=name,
+            underlying_key=spot.get(name, ""), instrument_type=kind, expiry=expiry,
+            strike=_f(it.get("strike")) / 100 if kind != "FUT" else None,
+            lot_size=int(_f(it.get("lotsize"), 1)), is_index=itype.endswith("IDX")))
+    return {"contracts": found, "names": names, "tsym": tsym, "eq": eq}
+
+
 class AngelOneClient:
     name = "angelone"
     live = True
@@ -148,59 +205,33 @@ class AngelOneClient:
         os.replace(path + ".part", path)
         return path
 
-    def load_master(self, symbols: list[str], path: str | None = None) -> None:
-        wanted = {s.upper() for s in symbols} | {"INDIAVIX"}
-        path = path or self._download_master()
-        found: dict[str, list[Contract]] = {s: [] for s in wanted}
-        spot_keys: dict[str, str] = {}
-        index_names = {v[0].upper(): k for k, v in INDEX_SPOT.items()}
-        rows = []
-        with open(path, "rb") as fh:
-            for it in ijson.items(fh, "item"):
-                seg, name, itype = it.get("exch_seg"), str(it.get("name", "")).upper(), it.get("instrumenttype", "")
-                sym = str(it.get("symbol", ""))
-                if seg == "NSE" and itype == "AMXIDX" and sym.upper() in index_names:
-                    spot_keys[index_names[sym.upper()]] = f"NSE|{it['token']}"
-                    self._tsym[f"NSE|{it['token']}"] = sym
-                elif seg == "NSE" and sym.endswith("-EQ") and name in wanted:
-                    key = f"NSE|{it['token']}"
-                    spot_keys.setdefault(name, key)
-                    self._tsym[key] = sym
-                elif seg == "NFO" and itype in ("OPTSTK", "OPTIDX", "FUTSTK", "FUTIDX"):
-                    self._fno_names.add(name)
-                    if name in wanted:
-                        rows.append(it)
-        for k, (_, token) in INDEX_SPOT.items():  # fall back to well-known index tokens
-            spot_keys.setdefault(k, f"NSE|{token}")
-        for sym in wanted:
-            if sym in spot_keys and sym not in INDEX_SPOT:
-                found[sym].append(Contract(instrument_key=spot_keys[sym], trading_symbol=sym, underlying_symbol=sym,
-                                           underlying_key=spot_keys[sym], instrument_type="EQ",
-                                           expiry=date(2099, 12, 31), strike=None, lot_size=1))
-        for it in rows:
-            name = str(it["name"]).upper()
-            try:
-                expiry = datetime.strptime(str(it["expiry"]), "%d%b%Y").date()
-            except ValueError:
-                continue
-            itype = it["instrumenttype"]
-            sym = str(it["symbol"])
-            kind = "FUT" if itype.startswith("FUT") else ("CE" if sym.endswith("CE") else "PE")
-            key = f"NFO|{it['token']}"
-            self._tsym[key] = sym
-            found[name].append(Contract(
-                instrument_key=key, trading_symbol=sym, underlying_symbol=name,
-                underlying_key=spot_keys.get(name, ""), instrument_type=kind, expiry=expiry,
-                strike=_f(it.get("strike")) / 100 if kind != "FUT" else None,
-                lot_size=int(_f(it.get("lotsize"), 1)), is_index=itype.endswith("IDX")))
-        self._contracts.update(found)
-        self._master_day = today_ist()
+    def load_master(self, symbols: list[str] | None = None, path: str | None = None) -> None:
+        """Parse Angel One's instrument file ONCE per day for every F&O name, shared by all users.
+
+        It used to be re-parsed (a ~40 MB file) whenever a new symbol was searched, which made the first search for
+        each symbol take 10-30 seconds."""
+        with _MASTER_LOCK:
+            if _MASTER["day"] != today_ist() or path:
+                _MASTER.update(_parse_master(path or self._download_master()))
+                _MASTER["day"] = today_ist()
+        self._master_day = _MASTER["day"]
+        self._contracts = _MASTER["contracts"]
+        self._fno_names = _MASTER["names"]
+        self._tsym = _MASTER["tsym"]
 
     def contracts(self, symbols: list[str]) -> dict[str, list[Contract]]:
         wanted = [s.upper() for s in symbols]
-        if self._master_day != today_ist() or any(s not in self._contracts for s in wanted):
-            self.load_master(list(set(wanted) | set(self._contracts)))
-        return {s: self._contracts.get(s, []) for s in wanted}
+        if self._master_day != today_ist() or _MASTER["day"] != today_ist():
+            self.load_master()
+        out = {}
+        for s in wanted:
+            cons = self._contracts.get(s)
+            if cons is None and s in _MASTER["eq"]:  # a cash-only stock: just its spot
+                k = _MASTER["eq"][s]
+                cons = [Contract(instrument_key=k, trading_symbol=s, underlying_symbol=s, underlying_key=k,
+                                 instrument_type="EQ", expiry=date(2099, 12, 31), strike=None, lot_size=1)]
+            out[s] = cons or []
+        return out
 
     def fno_symbols(self) -> list[str]:
         """Every underlying with NSE futures or options (for search suggestions)."""
@@ -255,6 +286,20 @@ class AngelOneClient:
         return df.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
 
     def daily_candles(self, instrument_key: str, years: int, symbol: str = "") -> pd.DataFrame:
+        """Completed daily candles. Cached for the day (shared by all users): history doesn't change intraday."""
+        closed = now_ist().time() >= datetime.strptime("15:30", "%H:%M").time()
+        key = (instrument_key, min(years, 10), today_ist(), closed)
+        hit = _CANDLES.get(key)
+        if hit is not None:
+            return hit.copy()
+        df = self._daily_candles(instrument_key, years)
+        if len(df):
+            if len(_CANDLES) > 400:
+                _CANDLES.clear()
+            _CANDLES[key] = df
+        return df.copy()
+
+    def _daily_candles(self, instrument_key: str, years: int) -> pd.DataFrame:
         end = now_ist().replace(tzinfo=None)
         start = (end - timedelta(days=int(365.25 * min(years, 10)))).replace(hour=9, minute=15)
         df = self._candles(instrument_key, "ONE_DAY", start, end, 1900)

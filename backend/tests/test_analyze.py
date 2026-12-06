@@ -109,3 +109,11 @@ def test_joined_symbol_without_year_resolves_to_real_strike(client):
         r = client.post("/analyze/call", headers=h, json={"q": text, "explain": False})
         assert r.status_code == 200, r.text
         assert r.json()["contract"]["strike"] == float(strike)
+
+
+def test_numbers_first_brief_separately(client):
+    h = _auth(client)
+    a = client.post("/analyze/call", headers=h, json={"q": "NIFTY CE"}).json()
+    assert a["summary_by"] == "rules" and a["brief_available"] is False  # no Gemini in tests
+    r = client.post("/analyze/brief", headers=h, json={"analysis": a})
+    assert r.status_code == 400
