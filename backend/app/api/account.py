@@ -6,7 +6,7 @@ portfolio Greeks, portfolio heat (total open risk) and whether the daily loss lo
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -139,11 +139,55 @@ def read_alerts(db: Session = Depends(get_db), user: User = Depends(current_user
 @router.post("/alerts/test")
 def test_telegram(user: User = Depends(current_user)):
     svc = services()
+    if not svc.telegram.configured:
+        return {"ok": False, "message": "The server has no TELEGRAM_BOT_TOKEN. Add it in Render → Environment, then redeploy."}
     chat = svc.ctx(user.id).telegram_chat_id
     if not chat:
-        return {"ok": False, "message": "Add your Telegram chat id in My settings first."}
-    ok, msg = svc.telegram.send("✅ Test from your F&O Debate Desk. Alerts will arrive here.", chat)
+        return {"ok": False, "message": "No chat linked yet: press 'Connect Telegram' first."}
+    ok, msg = svc.telegram.send("✅ Test from your F&O Debate Desk. Alerts and debate results will arrive here.", chat)
     return {"ok": ok, "message": msg}
+
+
+@router.get("/telegram/status")
+def telegram_status(user: User = Depends(current_user)):
+    svc = services()
+    out = {"server_token": svc.telegram.configured, "linked": bool(svc.ctx(user.id).telegram_chat_id), "bot": None, "problem": None}
+    if svc.telegram.configured:
+        try:
+            out["bot"] = svc.telegram.bot().get("username")
+        except Exception as exc:
+            out["problem"] = str(exc)
+    else:
+        out["problem"] = "The server has no TELEGRAM_BOT_TOKEN. Add it in Render → Environment, then redeploy."
+    return out
+
+
+@router.post("/telegram/link")
+def telegram_link(user: User = Depends(current_user)):
+    svc = services()
+    if not svc.telegram.configured:
+        raise HTTPException(400, "The server has no TELEGRAM_BOT_TOKEN. Add it in Render → Environment, then redeploy.")
+    try:
+        return svc.telegram.start_link(user.id)
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/telegram/link/{code}")
+def telegram_link_check(code: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    svc = services()
+    try:
+        chat = svc.telegram.find_chat(code)
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+    if not chat:
+        return {"linked": False, "message": "Not yet: open the link, press Start in Telegram, then check again."}
+    u = db.get(User, user.id)
+    u.telegram_chat_id = chat
+    db.commit()
+    svc.contexts.invalidate(user.id)
+    ok, msg = svc.telegram.send("✅ Connected. Debate results and alerts from your F&O Debate Desk will arrive here.", chat)
+    return {"linked": True, "chat_id": chat, "test_sent": ok, "message": msg}
 
 
 @router.post("/manager/tick")

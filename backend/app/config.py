@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+import re
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,7 +56,7 @@ class Settings(BaseSettings):
 
     # --- Alerts (free Telegram bot) -----------------------------------------
     telegram_bot_token: str = ""
-    telegram_chat_id: str = ""
+    telegram_chat_id: str = ""  # a number like 987654321 (NOT the bot's t.me link); per-user chats are set in the app
     trade_manager_interval_seconds: int = 30
 
     # --- GIFT Nifty (NSE IX, GIFT City): early read on how Nifty may open -------
@@ -178,6 +181,19 @@ class Settings(BaseSettings):
     @property
     def angel_configured(self) -> bool:
         return bool(self.angel_api_key and self.angel_client_code and self.angel_mpin and self.angel_totp_secret)
+
+    @field_validator("telegram_chat_id", mode="before")
+    @classmethod
+    def _chat_id_is_a_number(cls, v):
+        """A chat id is a number. People often paste the bot's t.me link instead; ignore that (it can never work)."""
+        v = (str(v or "")).strip()
+        if v and not re.fullmatch(r"-?\d+", v):
+            import logging
+            logging.getLogger(__name__).warning(
+                "TELEGRAM_CHAT_ID=%r is not a chat id (a number like 987654321); ignoring it. "
+                "Use 'Connect Telegram' in My settings instead.", v)
+            return ""
+        return v
 
     @property
     def telegram_configured(self) -> bool:
