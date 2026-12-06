@@ -103,7 +103,7 @@ def test_trade_manager_closes_paper_trade_at_stop_once(client):
 
 def test_telegram_not_configured_is_reported(client):
     r = client.post("/alerts/test", headers=H).json()
-    assert r["ok"] is False and "chat id" in r["message"]
+    assert r["ok"] is False and "TELEGRAM_BOT_TOKEN" in r["message"]  # the server token is checked first
 
 
 def test_assistant_streams_offline_answer(client):

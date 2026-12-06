@@ -108,14 +108,8 @@ export default function MySettings() {
           </section>
         </div>
         <div className="stack">
-          <section className="panel">
-            <h2>Telegram alerts</h2>
-            <p className="small">Message the app's Telegram bot once, then open <code>api.telegram.org/bot&lt;token&gt;/getUpdates</code> (ask your admin for the bot) and copy your chat id. {me.telegram ? "Alerts are on." : "Alerts are off."}</p>
-            <form onSubmit={(e) => { e.preventDefault(); saveSettings({ telegram_chat_id: chat.trim() }, chat.trim() ? "Telegram chat saved." : "Telegram alerts switched off."); }} style={{ display: "flex", gap: 8 }}>
-              <input className="input" placeholder="Chat id, e.g. 123456789" value={chat} onChange={(e) => setChat(e.target.value.replace(/[^\d-]/g, ""))} aria-label="Telegram chat id" />
-              <button className="btn">Save</button>
-            </form>
-          </section>
+          <TelegramPanel chat={chat} setChat={setChat} onSaved={(msg) => say(msg)}
+            saveChat={(v, msg) => saveSettings({ telegram_chat_id: v }, msg)} />
           <form className="panel" onSubmit={changePw}>
             <h2 style={{ marginBottom: 12 }}>Change password</h2>
             <div className="field"><label htmlFor="c">Current password</label><input id="c" className="input" type="password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>
@@ -175,6 +169,75 @@ function TimeSettings({ onSaved }: { onSaved: () => void }) {
         <button className="btn primary" onClick={() => { saveTimePrefs(p); onSaved(); }}>Save</button>
         <button className="btn ghost" onClick={() => { setP(TIME_DEFAULTS); saveTimePrefs(TIME_DEFAULTS); onSaved(); }}>Reset to IST</button>
       </div>
+    </section>
+  );
+}
+
+function TelegramPanel({ chat, setChat, saveChat, onSaved }: {
+  chat: string; setChat: (v: string) => void; saveChat: (v: string, msg: string) => void; onSaved: (msg: string) => void;
+}) {
+  const [st, setSt] = useState<{ server_token: boolean; linked: boolean; bot: string | null; problem: string | null } | null>(null);
+  const [link, setLink] = useState<{ url: string; code: string; bot: string } | null>(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () => api<any>("/telegram/status").then(setSt).catch((e) => setMsg(e.message));
+  useEffect(() => { load(); }, []);
+
+  async function connect() {
+    setMsg(""); setBusy(true);
+    try { const l = await post<any>("/telegram/link", {}); setLink(l); window.open(l.url, "_blank"); }
+    catch (e: any) { setMsg(e.message); }
+    setBusy(false);
+  }
+  async function check() {
+    if (!link) return;
+    setBusy(true); setMsg("");
+    try {
+      const r = await post<any>(`/telegram/link/${link.code}`, {});
+      if (r.linked) { setLink(null); setChat(r.chat_id); onSaved(r.test_sent ? "Telegram connected. A test message was sent." : `Linked, but sending failed: ${r.message}`); load(); }
+      else setMsg(r.message);
+    } catch (e: any) { setMsg(e.message); }
+    setBusy(false);
+  }
+  async function test() {
+    setBusy(true); setMsg("");
+    try { const r = await post<any>("/alerts/test", {}); setMsg(r.ok ? "Test message sent. Check Telegram." : r.message); }
+    catch (e: any) { setMsg(e.message); }
+    setBusy(false);
+  }
+
+  return (
+    <section className="panel">
+      <h2>Telegram</h2>
+      <p className="small">Get each debate's calls, entry-zone alerts, stop/target hits and important news on your phone.</p>
+      {st && !st.server_token && (
+        <p className="warn-strip panel small">Not set up on the server yet: add <code>TELEGRAM_BOT_TOKEN</code> (from @BotFather) in Render → Environment, then redeploy.</p>
+      )}
+      {st?.problem && st.server_token && <p className="down small" role="alert">{st.problem}</p>}
+      {st?.server_token && !st.problem && (
+        <p className="small">Bot: <b>@{st.bot}</b> · {st.linked ? <span className="up">connected to your Telegram</span> : <span>not connected yet</span>}</p>
+      )}
+      <div className="actions" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button className="btn primary" type="button" disabled={busy || !st?.server_token || !!st?.problem} onClick={connect}>
+          {st?.linked ? "Reconnect Telegram" : "Connect Telegram"}
+        </button>
+        {st?.linked && <button className="btn" type="button" disabled={busy} onClick={test}>Send test message</button>}
+        {st?.linked && <button className="btn ghost" type="button" disabled={busy} onClick={() => { saveChat("", "Telegram switched off."); setTimeout(load, 500); }}>Disconnect</button>}
+      </div>
+      {link && (
+        <div className="panel small" style={{ marginTop: 10 }}>
+          1. In the Telegram window that opened (or <a href={link.url} target="_blank" rel="noreferrer">tap here</a>), press <b>Start</b>.<br />
+          2. Come back and press <button className="btn small primary" type="button" disabled={busy} onClick={check}>I pressed Start</button>
+        </div>
+      )}
+      {msg && <p className="small" role="status" style={{ marginTop: 8 }}>{msg}</p>}
+      <details style={{ marginTop: 10 }}>
+        <summary className="small">Enter a chat id by hand</summary>
+        <form onSubmit={(e) => { e.preventDefault(); saveChat(chat.trim(), chat.trim() ? "Telegram chat saved." : "Telegram switched off."); setTimeout(load, 500); }} style={{ display: "flex", gap: 8, marginTop: 8 }}>
+          <input className="input" placeholder="Chat id, e.g. 123456789" value={chat} onChange={(e) => setChat(e.target.value.replace(/[^\d-]/g, ""))} aria-label="Telegram chat id" />
+          <button className="btn">Save</button>
+        </form>
+      </details>
     </section>
   );
 }

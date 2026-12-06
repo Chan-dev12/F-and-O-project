@@ -66,8 +66,9 @@ class EventSink:
 
 
 class RunManager:
-    def __init__(self, graph):
+    def __init__(self, graph, on_done=None):
         self.graph = graph
+        self.on_done = on_done  # called with (run_id, results, funnel) when a debate finishes
         self._locks: dict[str, threading.Lock] = {}
 
     def _lock(self, run_id: str) -> threading.Lock:
@@ -121,6 +122,11 @@ class RunManager:
                 funnel = snap.values.get("funnel") or {}
                 sink.emit({"type": "done", "results": results, "funnel": funnel})
                 self._set(run_id, status="completed", summary=_clean({"results": results, "funnel": funnel}))
+                if self.on_done:
+                    try:
+                        self.on_done(run_id, _clean(results), _clean(funnel))
+                    except Exception:  # a notification problem must never fail the run
+                        log.exception("on_done for run %s failed", run_id)
         except Exception as exc:  # noqa: BLE001
             log.exception("run %s failed", run_id)
             sink.flush_tokens()

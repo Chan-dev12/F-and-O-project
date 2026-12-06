@@ -86,7 +86,26 @@ def init_services() -> AppServices:
     tg = Telegram(s)
     manager = TradeManager(s, contexts, tg)
     news = NewsService(s, brains.pool, tg, contexts=contexts)
-    _svc = AppServices(md, live, brains, graph, RunManager(graph), kind, broker, manager, tg, news, contexts)
+    def on_done(run_id: str, results: list, funnel: dict) -> None:
+        from .db import session_scope
+        from .models import Run
+        from .notify import raise_alert, run_summary_text
+
+        with session_scope() as db:
+            run = db.get(Run, run_id)
+            uid = run.user_id if run else None
+            chat = contexts.get(uid).telegram_chat_id
+            take = sum(1 for r in results if r.get("decision") == "TAKE")
+            wait = sum(1 for r in results if r.get("decision") == "WAIT")
+            title = f"Debate finished: {take} TAKE, {wait} WAIT" if results else "Debate finished: no trade"
+            raise_alert(db, tg, f"run:{run_id}", "run", title, "", "good" if take else "info", user_id=uid, chat_id=None)
+            if tg.configured and chat:
+                origin = (s.frontend_origins.split(",")[0].strip() if s.frontend_origins else "")
+                ok, msg = tg.send(run_summary_text(run_id, results, funnel, origin if origin.startswith("https") else ""), chat)
+                if not ok:
+                    log.warning("telegram summary for run %s failed: %s", run_id, msg)
+
+    _svc = AppServices(md, live, brains, graph, RunManager(graph, on_done), kind, broker, manager, tg, news, contexts)
     live.start()
     manager.start()
     if s.news_enabled:
