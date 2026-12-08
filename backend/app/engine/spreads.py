@@ -205,7 +205,8 @@ def spread_tests(fit: dict, candles: pd.DataFrame, today: date, s: Settings) -> 
     profit_k = max(fit["buy_strike"], fit["sell_strike"]) if long_view else min(fit["buy_strike"], fit["sell_strike"])
     loss_k = min(fit["buy_strike"], fit["sell_strike"]) if long_view else max(fit["buy_strike"], fit["sell_strike"])
     out = {"test_id": f"spread.{fit['instrument_key']}", "instrument_key": fit["instrument_key"],
-           "contract": fit["trading_symbol"], "kind": "SPREAD", "strategy": fit["strategy"], "credit": fit["credit"],
+           "contract": fit["trading_symbol"], "label": fit.get("label") or fit["trading_symbol"],
+           "kind": "SPREAD", "strategy": fit["strategy"], "credit": fit["credit"],
            "direction": fit["direction"], "expiry": fit["expiry"], "days_to_expiry": days, "entry": fit["entry_price"],
            "stop": fit["stop"], "target": fit["target"], "width": fit["width"], "breakeven": fit["breakeven"],
            "max_profit_per_lot": fit["max_profit_per_lot"], "max_loss_per_lot": fit["max_loss_per_lot"],

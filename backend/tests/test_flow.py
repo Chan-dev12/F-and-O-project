@@ -50,6 +50,7 @@ def test_full_debate_with_pause_and_question(client):
     # the debate names the contracts it is choosing between
     start = next(e for e in events if e["type"] == "candidate_start")
     assert start["payload"]["contracts"] and start["payload"]["contracts"][0]["trading_symbol"]
+    assert all(c["label"] for c in start["payload"]["contracts"])  # readable names, e.g. "NIFTY 29 Dec 26500 Call"
     if st["status"] == "paused":
         assert st["interrupt"]["stage"] == "risk_gate"
         assert "betrayer" in {e["agent"] for e in events if e["type"] == "agent_done"}
