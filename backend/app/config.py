@@ -131,6 +131,9 @@ class Settings(BaseSettings):
     delta_max: float = 0.65
     min_dte: int = 3
     max_dte: int = 45
+    # Stock options expire monthly, so with a long hold the only expiry after the hold can sit past max_dte
+    # (a 20-day hold on 8 Dec skips 29 Dec, 21 days, and 26 Jan, 49 days). Then the nearest expiry up to this is used.
+    max_dte_fallback: int = 80
     futures_margin_pct: float = 15.0  # estimate when the margin API is unavailable
     futures_stop_atr: float = 1.5
 

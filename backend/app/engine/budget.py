@@ -75,8 +75,20 @@ def fit_row(f: dict) -> dict:
 
 def pick_expiries(contracts: list[Contract], today: date, s: Settings, hold: int) -> list[date]:
     exps = sorted({c.expiry for c in contracts if c.instrument_type in ("CE", "PE")})
-    good = [e for e in exps if s.min_dte <= (e - today).days <= s.max_dte and (e - today).days > hold + 1]
+    after_hold = [e for e in exps if (e - today).days >= s.min_dte and (e - today).days > hold + 1]
+    good = [e for e in after_hold if (e - today).days <= s.max_dte]
+    if not good:  # monthly stock options with a long hold: take the next expiry after the hold
+        good = [e for e in after_hold if (e - today).days <= s.max_dte_fallback][:1]
     return good[: s.expiries_per_underlying]
+
+
+def no_expiry_reason(contracts: list[Contract], today: date, hold: int) -> str:
+    """Why no option expiry was usable, naming the nearest expiries so the user can see the clash."""
+    exps = sorted({c.expiry for c in contracts if c.instrument_type in ("CE", "PE") and c.expiry >= today})
+    if not exps:
+        return "options: none listed"
+    near = ", ".join(f"{e.day} {e:%b} ({(e - today).days} days)" for e in exps[:2])
+    return f"options: no expiry suits a {hold}-day hold (next: {near})"
 
 
 def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], inp: FilterInputs,
@@ -116,10 +128,15 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
     budget = inp.budget
 
     if allowed:
-        for exp in pick_expiries(contracts, today, s, inp.hold_days):
+        expiries = pick_expiries(contracts, today, s, inp.hold_days)
+        if not expiries:  # say so, instead of silently checking only the cash stock
+            res.rejects[no_expiry_reason(contracts, today, inp.hold_days)] += 1
+        for exp in expiries:
             chain = md.option_chain(symbol, ukey, exp)
             res.chains[exp.isoformat()] = chain
             res.spot = chain.spot or res.spot
+            if not chain.quotes:
+                res.rejects[f"options: no quotes for the {exp.day} {exp:%b} expiry"] += 1
             for q in chain.quotes:
                 res.examined += 1
                 c = by_key.get(q.instrument_key)
