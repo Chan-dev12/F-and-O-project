@@ -355,9 +355,21 @@ function OIView({ oi, info }: { oi: any[]; info?: InfoText }) {
   );
 }
 
+function fitKind(f: any): string {
+  if (f.kind === "CE") return "Call";
+  if (f.kind === "PE") return "Put";
+  if (f.kind === "FUT") return "Future";
+  if (f.kind === "EQ") return "Stock";
+  if (f.kind === "SPREAD") return f.strategy ? strategyLabel(f.strategy) : "Spread";
+  return f.kind || "";
+}
+
 function BudgetPanel({ budgets }: { budgets: Record<string, any> }) {
   const list = Object.values<any>(budgets);
   if (!list.length) return null;
+  const fitting = list.flatMap((b) => (b.fit_list || []).map((f: any) => ({ ...f, symbol: b.symbol })));
+  const shown = fitting.length;
+  const total = list.reduce((a, b) => a + (b.fits || 0), 0);
   return (
     <section className="panel">
       <div className="panel-title"><h2>Budget filter</h2><span className="small">Capital, max loss and lot size, checked first</span></div>
@@ -375,6 +387,37 @@ function BudgetPanel({ budgets }: { budgets: Record<string, any> }) {
           })}
         </tbody>
       </table>
+
+      <h3 style={{ marginTop: 22, marginBottom: 6 }}>Contracts that fit your budget</h3>
+      {shown === 0 ? (
+        <p className="small">Nothing fits your capital and max loss yet. The reasons above say what dropped each symbol.</p>
+      ) : (
+        <>
+          <p className="small" style={{ marginTop: 0 }}>
+            {total > shown ? `Showing ${shown} of ${total}, most liquid first.` : `${shown} contract${shown === 1 ? "" : "s"}, most liquid first.`}
+            {" "}Price is per share; cost and risk are for the lots shown.
+          </p>
+          <div className="scroll-x">
+            <table className="table tight">
+              <thead>
+                <tr><th>Contract</th><th>Type</th><th className="r">Price</th><th className="r">Lots</th><th className="r">Cost</th><th className="r">Max loss</th></tr>
+              </thead>
+              <tbody>
+                {fitting.map((f) => (
+                  <tr key={`${f.symbol}-${f.instrument_key}`}>
+                    <td>{f.trading_symbol}{f.dte != null && <span className="small" style={{ display: "block" }}>{f.dte} days to expiry</span>}</td>
+                    <td>{fitKind(f)}</td>
+                    <td className="r num">{price(f.entry)}</td>
+                    <td className="r num">{f.lots} × {f.lot_size}</td>
+                    <td className="r num">{rupees(f.capital_used ?? f.cost_per_lot)}</td>
+                    <td className="r num down">{rupees(f.max_loss ?? f.risk_per_lot)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </section>
   );
 }

@@ -58,9 +58,19 @@ class BudgetResult:
             self.closest = {"symbol": self.symbol, "trading_symbol": name, "entry": round(entry, 2), "lot_size": lot_size,
                             "cost_per_lot": round(cost_per_lot, 2), "risk_per_lot": round(risk_per_lot, 2), "reason": reason}
 
-    def summary(self) -> dict:
+    def summary(self, limit: int = 25) -> dict:
         return {"symbol": self.symbol, "spot": round(self.spot, 2), "examined": self.examined,
-                "fits": len(self.fits), "rejects": dict(self.rejects.most_common()), "closest": self.closest}
+                "fits": len(self.fits), "rejects": dict(self.rejects.most_common()), "closest": self.closest,
+                "fit_list": [fit_row(f) for f in self.fits[:limit]]}
+
+
+def fit_row(f: dict) -> dict:
+    """The few fields the UI needs to show one contract that fits the budget."""
+    return {"instrument_key": f.get("instrument_key"), "trading_symbol": f.get("trading_symbol"), "kind": f.get("kind"),
+            "strategy": f.get("strategy"), "strike": f.get("strike"), "expiry": f.get("expiry"), "dte": f.get("dte"),
+            "entry": f.get("entry_price"), "lot_size": f.get("lot_size"), "lots": f.get("lots"),
+            "cost_per_lot": f.get("cost_per_lot"), "risk_per_lot": f.get("risk_per_lot"),
+            "capital_used": f.get("capital_used"), "max_loss": f.get("max_loss"), "delta": f.get("delta")}
 
 
 def pick_expiries(contracts: list[Contract], today: date, s: Settings, hold: int) -> list[date]:
