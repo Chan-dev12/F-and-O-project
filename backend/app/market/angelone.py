@@ -67,6 +67,38 @@ def split_key(key: str) -> tuple[str, str]:
 
 _MASTER: dict = {"day": None, "contracts": {}, "names": set(), "tsym": {}, "eq": {}}
 _MASTER_LOCK = threading.Lock()
+
+
+class _HistoryLimiter:
+    """Angel One's candle API allows ~3 requests/second and ~180/minute PER ACCOUNT, across every caller.
+
+    Debates, Analyze, the scanner and each user context all fetch candles, so the limit is shared process-wide.
+    When it is exceeded Angel One answers with an empty body, which the SDK reports as
+    "Couldn't parse the JSON response" - that was the data error on the Budget filter."""
+
+    def __init__(self, per_second: float = 2.0, per_minute: int = 150):
+        self.gap = 1.0 / per_second
+        self.per_minute = per_minute
+        self.lock = threading.Lock()
+        self.last = 0.0
+        self.window: list[float] = []
+
+    def wait(self) -> None:
+        with self.lock:
+            now = time.monotonic()
+            self.window = [t for t in self.window if now - t < 60]
+            if len(self.window) >= self.per_minute:
+                time.sleep(60 - (now - self.window[0]) + 0.05)
+                now = time.monotonic()
+                self.window = [t for t in self.window if now - t < 60]
+            if now - self.last < self.gap:
+                time.sleep(self.gap - (now - self.last))
+            self.last = time.monotonic()
+            self.window.append(self.last)
+
+
+_HISTORY = _HistoryLimiter()
+_RATE_LIMIT_HINTS = ("couldn't parse the json", "access rate", "too many requests", "exceeding", "rate limit")
 _CANDLES: dict[tuple, pd.DataFrame] = {}
 
 
@@ -270,9 +302,19 @@ class AngelOneClient:
         frames, cursor = [], start
         while cursor <= end:
             chunk_end = min(cursor + timedelta(days=max_days), end)
-            res = self._call("getCandleData", {
-                "exchange": exch, "symboltoken": token, "interval": interval,
-                "fromdate": cursor.strftime("%Y-%m-%d %H:%M"), "todate": chunk_end.strftime("%Y-%m-%d %H:%M")})
+            params = {"exchange": exch, "symboltoken": token, "interval": interval,
+                      "fromdate": cursor.strftime("%Y-%m-%d %H:%M"), "todate": chunk_end.strftime("%Y-%m-%d %H:%M")}
+            res = None
+            for attempt in range(4):  # back off and retry when Angel One throttles us
+                _HISTORY.wait()
+                try:
+                    res = self._call("getCandleData", params)
+                    break
+                except AngelError as exc:
+                    if attempt == 3 or not any(h in str(exc).lower() for h in _RATE_LIMIT_HINTS):
+                        raise
+                    log.info("getCandleData throttled for %s (try %d): %s", key, attempt + 1, exc)
+                    time.sleep(1.5 * (2 ** attempt))
             data = (res or {}).get("data") or []
             if data:
                 frames.append(pd.DataFrame([r[:6] for r in data], columns=["ts", "open", "high", "low", "close", "volume"]))
