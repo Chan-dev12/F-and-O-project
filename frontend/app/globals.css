@@ -276,6 +276,8 @@ h3 { font-size: 15.5px; line-height: 1.35; }
 .turn.doubt .speaker b { color: var(--loss); }
 .turn.judge .speaker b { color: var(--amber); }
 .turn.you .speaker b { color: var(--brand); }
+.debating-on { margin: 0 0 6px; color: var(--text-3); }
+.debating-on b { color: var(--text); font-weight: 600; }
 .speech { overflow-wrap: anywhere; font-size: 15px; line-height: 1.65; color: var(--text); max-width: 72ch; white-space: pre-wrap; }
 .turn.case .speech { border-left: 3px solid var(--blue); padding-left: 14px; }
 .turn.doubt .speech { border-left: 3px solid var(--loss); padding-left: 14px; }
