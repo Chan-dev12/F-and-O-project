@@ -190,3 +190,36 @@ def test_place_legs_limit_only_and_partial_failure(client):
 def test_oi_buildup_labels(client):
     labels = client.oi_buildup()
     assert labels["RELIANCE"] == "long build-up" and labels["M&M"] == "short covering"
+
+
+def test_candles_retry_when_angel_throttles(client, monkeypatch):
+    import app.market.angelone as A
+    monkeypatch.setattr(A.time, "sleep", lambda s: None)
+    sdk = client._sdk()
+    real = sdk.getCandleData
+    fails = {"n": 2}
+
+    def flaky(p):
+        if fails["n"]:
+            fails["n"] -= 1
+            raise Exception("Couldn't parse the JSON response received from the server: b''")
+        return real(p)
+
+    sdk.getCandleData = flaky
+    A._CANDLES.clear()
+    df = client.daily_candles("NSE|2885", 1, symbol="RELIANCE")
+    assert len(df) > 0 and fails["n"] == 0
+
+
+def test_candles_give_up_after_retries(client, monkeypatch):
+    import app.market.angelone as A
+    monkeypatch.setattr(A.time, "sleep", lambda s: None)
+    sdk = client._sdk()
+
+    def always(p):
+        raise Exception("Couldn't parse the JSON response received from the server: b''")
+
+    sdk.getCandleData = always
+    A._CANDLES.clear()
+    with pytest.raises(AngelError):
+        client.daily_candles("NSE|1594", 1, symbol="INFY")
