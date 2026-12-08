@@ -70,6 +70,17 @@ def test_spreads_math_and_sizing_on_worst_case():
         assert split_spread_key(f["instrument_key"])[0] == (legs["SELL"] if f["credit"] else legs["BUY"])["instrument_key"]
 
 
+def test_budget_summary_lists_the_fitting_contracts():
+    md, sym, cons, candles, br = _demo_inputs()
+    summ = br.summary(limit=5)
+    assert summ["fits"] == len(br.fits) and br.fits
+    rows = summ["fit_list"]
+    assert len(rows) == min(5, len(br.fits))
+    for row, fit in zip(rows, br.fits):
+        assert row["trading_symbol"] == fit["trading_symbol"] and row["entry"] == fit["entry_price"]
+        assert row["lots"] >= 1 and row["max_loss"] <= 1_000_000 * 0.02 + 1
+
+
 def test_tiny_account_gets_no_spread():
     md, sym, cons, candles, br = _demo_inputs()
     chain = next(iter(br.chains.values()))
