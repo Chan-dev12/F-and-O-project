@@ -22,6 +22,7 @@ type Turn = {
   lessons?: any[];
   live?: Record<string, any>;
   models?: string;
+  contract?: string; // the exact contract this turn argues about
 };
 type S = {
   status: string;
@@ -40,10 +41,12 @@ type S = {
   lastId: number;
   inputs: any;
   noTrade: any;
+  debating: Record<string, { contracts: any[]; proposal?: string }>; // per symbol: what is on the table, what was proposed
+  current?: string;
 };
 
 const init: S = { status: "running", stage: "data", doneStages: [], funnel: null, budgets: {}, tests: {}, context: {}, options: {},
-  candidates: [], turns: [], results: [], paused: null, error: "", lastId: 0, inputs: null, noTrade: null };
+  candidates: [], turns: [], results: [], paused: null, error: "", lastId: 0, inputs: null, noTrade: null, debating: {} };
 
 function describeBudget(c: Record<string, any>) {
   const parts: string[] = [];
@@ -53,6 +56,13 @@ function describeBudget(c: Record<string, any>) {
   if (c.tolerance_pct != null) parts.push(`stretch ${c.tolerance_pct}%`);
   if (c.hold_days != null) parts.push(`hold ${c.hold_days} days`);
   return parts.join(", ");
+}
+function debatingLine(symbol: string, contracts: any[]): string {
+  const names = contracts.map((c) => c.trading_symbol).filter(Boolean);
+  if (!names.length) return `Now debating ${symbol}`;
+  const shown = names.slice(0, 4).join(", ");
+  const more = names.length > 4 ? ` and ${names.length - 4} more` : "";
+  return `Now debating ${symbol}. Contracts on the table: ${shown}${more}`;
 }
 const KIND: Record<string, Turn["kind"]> = { decision_maker: "case", betrayer: "doubt", rebuttal: "rebuttal", judge: "judge", qa: "answer" };
 let seq = 0;
@@ -83,16 +93,36 @@ function reducer(s: S, ev: { name: string; data: any }): S {
     case "test": return { ...next, tests: { ...s.tests, [p.symbol]: [...(s.tests[p.symbol] || []), p.test] } };
     case "context": return { ...next, context: { ...s.context, [p.symbol]: { ...p.context, similar_days: p.similar_days } } };
     case "option_tests": return { ...next, options: { ...s.options, [p.symbol]: p.data } };
-    case "candidates": return { ...next, candidates: p.items, stage: "debate", doneStages: Array.from(new Set([...s.doneStages, "data", "filter", "tests"])) };
-    case "candidate_start": turns.push({ id: ++seq, kind: "system", symbol: p.symbol, text: `Now debating ${p.symbol}`, open: false }); return { ...next, turns };
-    case "agent_start": { const k = KIND[p.agent]; turns.push({ id: ++seq, kind: k, symbol: p.symbol, text: "", open: true }); return { ...next, turns }; }
+    case "candidates": {
+      const debating = { ...s.debating };
+      for (const c of p.items || []) debating[c.symbol] = { ...debating[c.symbol], contracts: c.contracts || [] };
+      return { ...next, candidates: p.items, debating, stage: "debate", doneStages: Array.from(new Set([...s.doneStages, "data", "filter", "tests"])) };
+    }
+    case "candidate_start": {
+      const contracts = p.contracts || s.debating[p.symbol]?.contracts || [];
+      turns.push({ id: ++seq, kind: "system", symbol: p.symbol, text: debatingLine(p.symbol, contracts), open: false });
+      return { ...next, turns, current: p.symbol, debating: { ...s.debating, [p.symbol]: { contracts } } };
+    }
+    case "agent_start": {
+      const k = KIND[p.agent];
+      // the Decision Maker picks the contract; everyone after argues about that one
+      const contract = k === "case" ? undefined : s.debating[p.symbol]?.proposal;
+      turns.push({ id: ++seq, kind: k, symbol: p.symbol, text: "", open: true, contract });
+      return { ...next, turns };
+    }
     case "live": { const k = KIND[p.agent]; if (!k) return next; const i = ensure(k); upd(i, { live: p.prices }); return { ...next, turns }; }
     case "token": { const k = KIND[agent || ""]; if (!k) return next; const i = ensure(k); upd(i, { text: turns[i].text + (p.text || "") }); return { ...next, turns }; }
     case "token_reset": { const k = KIND[agent || ""]; const i = lastOpen(turns, k); if (i >= 0) upd(i, { text: "" }); return { ...next, turns }; }
     case "llm_used": { const k = KIND[agent || ""]; const i = lastOpen(turns, k); if (i >= 0) upd(i, { models: `${p.model} with key ${p.key}` }); return { ...next, turns }; }
     case "agent_done": { const k = KIND[p.agent]; const i = lastOpen(turns, k); if (i >= 0) upd(i, { data: p.data, open: false }); return { ...next, turns }; }
     case "agent_error": { const k = KIND[p.agent]; const i = ensure(k); upd(i, { text: turns[i].text + `\n(${p.message})` }); return { ...next, turns }; }
-    case "verify": { for (let i = turns.length - 1; i >= 0; i--) if (turns[i].kind === "case") { upd(i, { verify: p.data }); break; } return { ...next, turns }; }
+    case "verify": {
+      const contract = p.data?.status === "PROPOSE" ? p.data?.contract : undefined;
+      for (let i = turns.length - 1; i >= 0; i--) if (turns[i].kind === "case") { upd(i, { verify: p.data, contract: contract ?? turns[i].contract }); break; }
+      const sym = p.data?.underlying || s.current;
+      const debating = sym && contract ? { ...s.debating, [sym]: { ...s.debating[sym], contracts: s.debating[sym]?.contracts || [], proposal: contract } } : s.debating;
+      return { ...next, turns, debating };
+    }
     case "lessons": { const i = ensure("doubt"); upd(i, { lessons: p.items }); return { ...next, turns }; }
     case "qa_question": turns.push({ id: ++seq, kind: "you", text: p.question, open: false }); return { ...next, turns };
     case "qa_answer": { const i = ensure("answer"); upd(i, { open: false, data: p.item }); return { ...next, turns }; }
@@ -220,6 +250,14 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   );
 }
 
+function debatedLabel(sym: string, s: S): string {
+  if (!s.candidates.some((c) => c.symbol === sym)) return "";
+  const d = s.debating[sym];
+  if (d?.proposal) return ` (debated: ${d.proposal})`;
+  const first = d?.contracts?.[0]?.trading_symbol;
+  return first ? ` (debating: ${first}${d.contracts.length > 1 ? ` +${d.contracts.length - 1}` : ""})` : " (debated)";
+}
+
 function StrategyPanel({ symbols, s, meta }: { symbols: string[]; s: S; meta: any }) {
   const [pick, setPick] = useState<string>("");
   const sym = pick || s.candidates[0]?.symbol || symbols[0];
@@ -234,7 +272,7 @@ function StrategyPanel({ symbols, s, meta }: { symbols: string[]; s: S; meta: an
         <h2>Every strategy, verified <Info info={tinfo.verdict} label="strategy verdicts" /></h2>
         {symbols.length > 0 && (
           <select className="select" style={{ width: "auto" }} value={sym} onChange={(e) => setPick(e.target.value)} aria-label="Symbol">
-            {symbols.map((x) => <option key={x} value={x}>{x}{s.candidates.some((c) => c.symbol === x) ? " (debated)" : ""}</option>)}
+            {symbols.map((x) => <option key={x} value={x}>{x}{debatedLabel(x, s)}</option>)}
           </select>
         )}
       </div>
@@ -396,6 +434,7 @@ function TurnView({ t }: { t: Turn }) {
     <div className={`turn ${cls}`}>
       <div className="speaker"><b>{who}</b>{role}</div>
       <div>
+        {t.contract && <div className="small debating-on">Debating: <b>{t.contract}</b></div>}
         <div className={`speech ${t.open ? "caret" : ""}`}>{t.text.trim() || (t.open ? "" : "–")}</div>
         {t.live && Object.keys(t.live).length > 0 && (
           <div className="saw">

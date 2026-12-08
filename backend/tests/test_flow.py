@@ -47,6 +47,9 @@ def test_full_debate_with_pause_and_question(client):
     events = client.get(f"/runs/{rid}/events", headers=H).json()["events"]
     types = {e["type"] for e in events}
     assert {"budget", "test", "live", "agent_done"} <= types
+    # the debate names the contracts it is choosing between
+    start = next(e for e in events if e["type"] == "candidate_start")
+    assert start["payload"]["contracts"] and start["payload"]["contracts"][0]["trading_symbol"]
     if st["status"] == "paused":
         assert st["interrupt"]["stage"] == "risk_gate"
         assert "betrayer" in {e["agent"] for e in events if e["type"] == "agent_done"}

@@ -272,7 +272,8 @@ def build_graph(svc: Services, checkpointer):
             emit(_no_trade(inp, funnel, misses))
         emit({"type": "candidates", "items": [{"symbol": c["symbol"], "score": c["score"], "mode": c["report"].get("mode"),
                                                "best_long": (c["report"]["best_long"] or {}).get("test_id"),
-                                               "best_short": (c["report"]["best_short"] or {}).get("test_id")} for c in top]})
+                                               "best_short": (c["report"]["best_short"] or {}).get("test_id"),
+                                               "contracts": _on_the_table(c)} for c in top]})
         for c in top:
             C.live.subscribe([c["underlying_key"]] + [f["instrument_key"] for f in c["fits"]])
         return {"candidates": top, "queue": list(range(len(top))), "funnel": funnel, "results": [], "qa_log": []}
@@ -283,7 +284,7 @@ def build_graph(svc: Services, checkpointer):
             return {"current": None}
         cur = queue.pop(0)
         cand = state["candidates"][cur]
-        _emit()({"type": "candidate_start", "index": cur, "symbol": cand["symbol"]})
+        _emit()({"type": "candidate_start", "index": cur, "symbol": cand["symbol"], "contracts": _on_the_table(cand)})
         return {"current": cur, "queue": queue, "verified": None, "objections": [], "rebuttal": [], "gate": None,
                 "verdict": None, "lessons": [], "tags": [], "qa_log": [], "resume_to": "decision_maker",
                 "review_pending": False, "pausing": False, "pre_mortem": ""}
@@ -568,6 +569,16 @@ def _pending_budget(run_id: str) -> dict | None:
             merged.update(r.inputs or {})
             r.applied_at = utcnow()
         return merged
+
+
+def _on_the_table(cand: dict, limit: int = 6) -> list[dict]:
+    """The contracts the agents will choose between for this symbol, so the UI can name them."""
+    out = []
+    for f in (cand.get("fits") or [])[:limit]:
+        out.append({"instrument_key": f.get("instrument_key"), "trading_symbol": f.get("trading_symbol"),
+                    "kind": f.get("kind"), "strategy": f.get("strategy"), "entry": f.get("entry_price"),
+                    "lot_size": f.get("lot_size"), "lots": f.get("lots")})
+    return out
 
 
 def _news_for(symbol: str, hours: int) -> list[dict]:
