@@ -136,7 +136,8 @@ def build_graph(svc: Services, checkpointer):
     def live_for(C, cand: dict, emit, agent: str) -> tuple[str, dict]:
         keys = [cand["underlying_key"]] + [f["instrument_key"] for f in cand["fits"]]
         snap = C.live.snapshot(keys)
-        names = {cand["underlying_key"]: f"{cand['symbol']} spot", **{f["instrument_key"]: f["trading_symbol"] for f in cand["fits"]}}
+        names = {cand["underlying_key"]: f"{cand['symbol']} spot",
+                 **{f["instrument_key"]: f.get("label") or f["trading_symbol"] for f in cand["fits"]}}
         live = {k: {**v, "name": names.get(k, k)} for k, v in snap.items()}
         emit({"type": "live", "agent": agent, "prices": live})
         return P.render_live(live, cand["snapshot_prices"]), live
@@ -487,7 +488,8 @@ def build_graph(svc: Services, checkpointer):
             db.flush()
             decision_id = row.id
         result = {"decision_id": decision_id, "symbol": cand["symbol"], "decision": decision, "decided_by": by,
-                  "contract": v.get("contract"), "instrument_key": v.get("instrument_key"), "strategy": v.get("strategy"),
+                  "contract": v.get("contract"), "label": v.get("label") or v.get("contract"),
+                  "instrument_key": v.get("instrument_key"), "strategy": v.get("strategy"),
                   "entry": v.get("entry"), "stop": v.get("stop"), "target": v.get("target"), "lots": v.get("lots"),
                   "lot_size": v.get("lot_size"), "max_loss": v.get("max_loss"), "capital_used": v.get("capital_used"),
                   "reward_risk": v.get("reward_risk"), "expected_value": v.get("expected_value"),
@@ -555,7 +557,7 @@ def _action(v: dict) -> str | None:
     strat = v.get("strategy") or ""
     side = "SELL" if strat in ("SHORT_FUT", "BULL_PUT_SPREAD", "BEAR_CALL_SPREAD") else "BUY"
     lots, ls = v.get("lots") or 1, v.get("lot_size") or 1
-    return f"{side} {lots} lot{'s' if lots != 1 else ''} ({lots * ls} qty) {v['contract']} @ \u20b9{v['entry']}"
+    return f"{side} {lots} lot{'s' if lots != 1 else ''} ({lots * ls} qty) {v.get('label') or v['contract']} @ \u20b9{v['entry']}"
 
 
 def _pending_budget(run_id: str) -> dict | None:
@@ -576,7 +578,7 @@ def _on_the_table(cand: dict, limit: int = 6) -> list[dict]:
     out = []
     for f in (cand.get("fits") or [])[:limit]:
         out.append({"instrument_key": f.get("instrument_key"), "trading_symbol": f.get("trading_symbol"),
-                    "kind": f.get("kind"), "strategy": f.get("strategy"), "entry": f.get("entry_price"),
+                    "label": f.get("label"), "kind": f.get("kind"), "strategy": f.get("strategy"), "entry": f.get("entry_price"),
                     "lot_size": f.get("lot_size"), "lots": f.get("lots")})
     return out
 

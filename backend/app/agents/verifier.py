@@ -139,6 +139,7 @@ def verify(thesis: Thesis, candidate: dict, flat: dict[str, float], inputs: dict
 
     out.update({
         "status": "PROPOSE", "instrument_key": fit["instrument_key"], "contract": fit["trading_symbol"],
+        "label": fit.get("label") or fit["trading_symbol"],
         "kind": fit["kind"], "strategy": strategy, "direction": direction, "setup_id": setup["test_id"],
         "entry": round(entry, 2), "stop": round(stop, 2), "target": round(target, 2),
         "lots": sz["lots"], "lot_size": qty_per_lot, "quantity": qty,
@@ -220,6 +221,7 @@ def _verify_spread(out: dict, t: dict, thesis: Thesis, fit: dict, setup: dict, s
     legs = [{**leg, "live": (live.get(leg["instrument_key"]) or {}).get("ltp")} for leg in fit["legs"]]
     out.update({
         "status": "PROPOSE", "instrument_key": fit["instrument_key"], "contract": fit["trading_symbol"],
+        "label": fit.get("label") or fit["trading_symbol"],
         "kind": "SPREAD", "strategy": strategy, "direction": direction, "setup_id": setup["test_id"],
         "entry": round(entry, 2), "stop": round(stop, 2), "target": round(target, 2),
         "lots": lots, "lot_size": lot, "quantity": qty, "capital_used": round(cost_per_lot * lots, 0),

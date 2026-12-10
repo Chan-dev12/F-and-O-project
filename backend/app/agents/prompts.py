@@ -7,7 +7,9 @@ import json
 OUTPUT_RULES = (
     "Write your argument for the user first: plain English, under {words} words, no headings, no markdown tables. "
     "Then output ONE JSON object between <json> and </json> tags that matches this schema exactly:\n{schema}\n"
-    "Use only numbers that appear in the report or the live prices. Cite evidence with the exact test_id and metric names."
+    "Use only numbers that appear in the report or the live prices. Cite evidence with the exact test_id and metric names. "
+    "When you mention a contract, call it by its readable name as listed (for example \"NIFTY 29 Dec 26500 Call\"), "
+    "never by its instrument_key."
 )
 
 DECISION_MAKER = """You are the Decision Maker on a three-agent trading desk for Indian markets (NSE stocks, futures and options).
@@ -137,7 +139,7 @@ def render_candidate(c: dict, inputs: dict) -> str:
         out.append("OPTION CONTRACT TESTS:")
         for t in opts["contracts"]:
             out.append(
-                f"- {t['test_id']} ({t['contract']}): entry={_fmt(t['entry'])}, stop={_fmt(t['stop'])}, target={_fmt(t['target'])}, "
+                f"- {t['test_id']} ({t.get('label') or t['contract']}): entry={_fmt(t['entry'])}, stop={_fmt(t['stop'])}, target={_fmt(t['target'])}, "
                 f"breakeven={_fmt(t['breakeven'])}, required_move_pct={_fmt(t['required_move_pct'])}, hist_prob_breakeven={_fmt(t['hist_prob_breakeven'], 3)}, "
                 f"target_move_pct={_fmt(t['target_move_pct'])}, hist_prob_target={_fmt(t['hist_prob_target'], 3)}, theta_burn_pct={_fmt(t['theta_burn_pct'])}, "
                 f"iv={_fmt(t['iv'])}, iv_hv_ratio={_fmt(t['iv_hv_ratio'], 3)}, delta={_fmt(t['delta'], 3)}, spread_pct={_fmt(t['spread_pct'])}, "
@@ -149,7 +151,7 @@ def render_candidate(c: dict, inputs: dict) -> str:
         for t in opts["spreads"]:
             legs = " / ".join(f"{l['side']} {l['strike']:g}{l['option_type']} @{_fmt(l['price'])}" for l in t["legs"])
             out.append(
-                f"- {t['test_id']} ({t['contract']}; {t['strategy']}; {'credit' if t['credit'] else 'debit'}): legs {legs}; "
+                f"- {t['test_id']} ({t.get('label') or t['contract']}; {t['strategy']}; {'credit' if t['credit'] else 'debit'}): legs {legs}; "
                 f"entry={_fmt(t['entry'])}, stop={_fmt(t['stop'])}, target={_fmt(t['target'])}, width={_fmt(t['width'])}, "
                 f"breakeven={_fmt(t['breakeven'])}, required_move_pct={_fmt(t['required_move_pct'])}, "
                 f"max_profit_per_lot={_fmt(t['max_profit_per_lot'], 0)}, max_loss_per_lot={_fmt(t['max_loss_per_lot'], 0)}, "
@@ -169,13 +171,13 @@ def render_candidate(c: dict, inputs: dict) -> str:
         out.append("")
         out.append("FUTURES / STOCK TESTS:")
         for t in opts["futures"]:
-            out.append(f"- {t['test_id']} ({t['contract']}, {t['direction']}): entry={_fmt(t['entry'])}, stop_distance_pct={_fmt(t['stop_distance_pct'])}, "
+            out.append(f"- {t['test_id']} ({t.get('label') or t['contract']}, {t['direction']}): entry={_fmt(t['entry'])}, stop_distance_pct={_fmt(t['stop_distance_pct'])}, "
                        f"hist_prob_target={_fmt(t['hist_prob_target'], 3)}, hist_prob_stop={_fmt(t['hist_prob_stop'], 3)}, lots={t['lots']}, "
                        f"lot_size={t['lot_size']}, max_loss={_fmt(t['max_loss'], 0)}")
     out.append("")
     out.append("FITTING CONTRACTS (instrument_key | contract | kind | entry | lots | capital used | max loss):")
     for f in c["fits"]:
-        out.append(f"- {f['instrument_key']} | {f['trading_symbol']} | {f['kind']} | {_fmt(f['entry_price'])} | {f['lots']} | "
+        out.append(f"- {f['instrument_key']} | {f.get('label') or f['trading_symbol']} | {f['kind']} | {_fmt(f['entry_price'])} | {f['lots']} | "
                    f"{_fmt(f['capital_used'], 0)} | {_fmt(f['max_loss'], 0)}")
     if c.get("events"):
         out.append("")
@@ -200,7 +202,7 @@ def render_candidate(c: dict, inputs: dict) -> str:
 def render_thesis(v: dict) -> str:
     t = v["thesis"]
     lines = [
-        f"PROPOSED TRADE: {v.get('contract')} [{t.get('instrument_key')}] strategy={t.get('strategy')} setup={t.get('setup_id')}",
+        f"PROPOSED TRADE: {v.get('label') or v.get('contract')} [{t.get('instrument_key')}] strategy={t.get('strategy')} setup={t.get('setup_id')}",
         f"entry={_fmt(v.get('entry'))} (zone {_fmt(t.get('entry_zone_low'))}-{_fmt(t.get('entry_zone_high'))}), stop={_fmt(v.get('stop'))}, "
         f"target={_fmt(v.get('target'))}, time stop={t.get('time_stop_days')} days",
         f"sizing (computed by code): lots={v.get('lots')}, lot_size={v.get('lot_size')}, capital used=Rs {_fmt(v.get('capital_used'), 0)}, "
@@ -211,7 +213,7 @@ def render_thesis(v: dict) -> str:
         f"Invalidation: {t.get('invalidation')}",
     ]
     if v.get("legs"):
-        lines.append("Spread legs: " + " / ".join(f"{l['side']} {l['trading_symbol']} @ {_fmt(l.get('live') or l['price'])}" for l in v["legs"])
+        lines.append("Spread legs: " + " / ".join(f"{l['side']} {l.get('label') or l['trading_symbol']} @ {_fmt(l.get('live') or l['price'])}" for l in v["legs"])
                      + f"; worst case Rs {_fmt(v.get('worst_case_loss'), 0)}, loss at stop Rs {_fmt(v.get('stop_loss_rs'), 0)}"
                      + (f", historical probability of profit {_fmt(v.get('pop'), 3)}" if v.get("credit") else ""))
     if v.get("notes"):

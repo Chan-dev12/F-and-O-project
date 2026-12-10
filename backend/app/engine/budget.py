@@ -17,6 +17,7 @@ import pandas as pd
 from ..config import Settings
 from ..market.base import ChainSnapshot, Contract, MarketData, market_open
 from . import indicators as ind
+from .labels import add_labels, option_label
 from .sizing import Budget, size_option_buy, size_position
 from .spreads import build_spread_fits
 
@@ -51,12 +52,14 @@ class BudgetResult:
     examined: int = 0
     closest: dict | None = None  # the cheapest-risk trade that did NOT fit (to say what budget would work)
 
-    def near_miss(self, name: str, entry: float, lot_size: int, cost_per_lot: float, risk_per_lot: float, reason: str):
+    def near_miss(self, name: str, entry: float, lot_size: int, cost_per_lot: float, risk_per_lot: float, reason: str,
+                  label: str | None = None):
         if risk_per_lot <= 0 or cost_per_lot <= 0:
             return
         if self.closest is None or risk_per_lot < self.closest["risk_per_lot"]:
-            self.closest = {"symbol": self.symbol, "trading_symbol": name, "entry": round(entry, 2), "lot_size": lot_size,
-                            "cost_per_lot": round(cost_per_lot, 2), "risk_per_lot": round(risk_per_lot, 2), "reason": reason}
+            self.closest = {"symbol": self.symbol, "trading_symbol": name, "label": label or name, "entry": round(entry, 2),
+                            "lot_size": lot_size, "cost_per_lot": round(cost_per_lot, 2), "risk_per_lot": round(risk_per_lot, 2),
+                            "reason": reason}
 
     def summary(self, limit: int = 25) -> dict:
         return {"symbol": self.symbol, "spot": round(self.spot, 2), "examined": self.examined,
@@ -66,7 +69,8 @@ class BudgetResult:
 
 def fit_row(f: dict) -> dict:
     """The few fields the UI needs to show one contract that fits the budget."""
-    return {"instrument_key": f.get("instrument_key"), "trading_symbol": f.get("trading_symbol"), "kind": f.get("kind"),
+    return {"instrument_key": f.get("instrument_key"), "trading_symbol": f.get("trading_symbol"), "label": f.get("label"),
+            "kind": f.get("kind"),
             "strategy": f.get("strategy"), "strike": f.get("strike"), "expiry": f.get("expiry"), "dte": f.get("dte"),
             "entry": f.get("entry_price"), "lot_size": f.get("lot_size"), "lots": f.get("lots"),
             "cost_per_lot": f.get("cost_per_lot"), "risk_per_lot": f.get("risk_per_lot"),
@@ -122,6 +126,7 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
             res.near_miss(f"{symbol} (cash)", px, 1, px, stop_dist, sz["reason"])
     if not contracts:
         res.fits.sort(key=lambda f: f.get("spread_pct") or 0)
+        add_labels(symbol, res.fits)
         return res
     allowed = inp.allow_index_options if is_index else inp.allow_stock_options
     by_key = {c.instrument_key: c for c in contracts}
@@ -163,7 +168,8 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
                 sz = size_option_buy(budget, entry, stop, c.lot_size)
                 if sz["lots"] < 1:
                     res.rejects[sz["reason"]] += 1
-                    res.near_miss(c.trading_symbol, entry, c.lot_size, entry * c.lot_size, (entry - stop) * c.lot_size, sz["reason"])
+                    res.near_miss(c.trading_symbol, entry, c.lot_size, entry * c.lot_size, (entry - stop) * c.lot_size, sz["reason"],
+                                  label=option_label(symbol, exp, c.strike, c.instrument_type))
                     continue
                 res.fits.append({
                     "instrument_key": q.instrument_key, "trading_symbol": c.trading_symbol, "kind": q.option_type,
@@ -204,4 +210,5 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
             else:
                 res.rejects[f"future: {sz['reason']}"] += 1
     res.fits.sort(key=lambda f: (-(f.get("oi_lots") or 0), f.get("spread_pct") or 0))
+    add_labels(symbol, res.fits)
     return res

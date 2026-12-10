@@ -57,12 +57,34 @@ function describeBudget(c: Record<string, any>) {
   if (c.hold_days != null) parts.push(`hold ${c.hold_days} days`);
   return parts.join(", ");
 }
-function debatingLine(symbol: string, contracts: any[]): string {
-  const names = contracts.map((c) => c.trading_symbol).filter(Boolean);
-  if (!names.length) return `Now debating ${symbol}`;
+// readable contract name, e.g. "NIFTY 29 Dec 26500 Call" (the raw broker symbol is only a fallback)
+function nameOf(x: any): string {
+  return x?.label || x?.trading_symbol || x?.contract || "";
+}
+const OPTION_KINDS = ["CE", "PE", "SPREAD"];
+// when only the cash stock or future reaches the debate, say why no option of it did
+function optionsWhy(symbol: string, contracts: any[], b: any): string {
+  if (!b || contracts.some((c) => OPTION_KINDS.includes(c.kind))) return "";
+  const rejects = Object.entries<number>(b.rejects || {});
+  const skipped = rejects.find(([k]) => k.startsWith("options"));
+  if (skipped?.[0] === "options not allowed for this type") return ` No ${symbol} options: they are turned off in your settings.`;
+  if (skipped) return ` No ${symbol} options were checked: ${skipped[0].replace(/^options: /, "")}.`;
+  const fitting = (b.fit_list || []).filter((f: any) => OPTION_KINDS.includes(f.kind));
+  if (fitting.length) return ` ${fitting.length} ${symbol} option${fitting.length === 1 ? "" : "s"} fit your budget but none was picked for this debate.`;
+  const c = b.closest;
+  if (c && (/ (Call|Put)$/.test(nameOf(c)) || /(CE|PE)$/.test(c.trading_symbol || ""))) {
+    return ` No ${symbol} option fits your budget: the nearest, ${nameOf(c)}, is ${c.reason}.`;
+  }
+  const top = rejects.find(([k]) => !/^(stock|future|spread):/.test(k));
+  return top ? ` No ${symbol} option passed the filter (most were dropped as: ${top[0]}).` : "";
+}
+function debatingLine(symbol: string, contracts: any[], b?: any): string {
+  const names = contracts.map(nameOf).filter(Boolean);
+  const why = optionsWhy(symbol, contracts, b);
+  if (!names.length) return `Now debating ${symbol}.${why}`;
   const shown = names.slice(0, 4).join(", ");
   const more = names.length > 4 ? ` and ${names.length - 4} more` : "";
-  return `Now debating ${symbol}. Contracts on the table: ${shown}${more}`;
+  return `Now debating ${symbol}. Contracts on the table: ${shown}${more}.${why}`;
 }
 const KIND: Record<string, Turn["kind"]> = { decision_maker: "case", betrayer: "doubt", rebuttal: "rebuttal", judge: "judge", qa: "answer" };
 let seq = 0;
@@ -100,7 +122,7 @@ function reducer(s: S, ev: { name: string; data: any }): S {
     }
     case "candidate_start": {
       const contracts = p.contracts || s.debating[p.symbol]?.contracts || [];
-      turns.push({ id: ++seq, kind: "system", symbol: p.symbol, text: debatingLine(p.symbol, contracts), open: false });
+      turns.push({ id: ++seq, kind: "system", symbol: p.symbol, text: debatingLine(p.symbol, contracts, s.budgets[p.symbol]), open: false });
       return { ...next, turns, current: p.symbol, debating: { ...s.debating, [p.symbol]: { contracts } } };
     }
     case "agent_start": {
@@ -117,7 +139,7 @@ function reducer(s: S, ev: { name: string; data: any }): S {
     case "agent_done": { const k = KIND[p.agent]; const i = lastOpen(turns, k); if (i >= 0) upd(i, { data: p.data, open: false }); return { ...next, turns }; }
     case "agent_error": { const k = KIND[p.agent]; const i = ensure(k); upd(i, { text: turns[i].text + `\n(${p.message})` }); return { ...next, turns }; }
     case "verify": {
-      const contract = p.data?.status === "PROPOSE" ? p.data?.contract : undefined;
+      const contract = p.data?.status === "PROPOSE" ? nameOf(p.data) || undefined : undefined;
       for (let i = turns.length - 1; i >= 0; i--) if (turns[i].kind === "case") { upd(i, { verify: p.data, contract: contract ?? turns[i].contract }); break; }
       const sym = p.data?.underlying || s.current;
       const debating = sym && contract ? { ...s.debating, [sym]: { ...s.debating[sym], contracts: s.debating[sym]?.contracts || [], proposal: contract } } : s.debating;
@@ -170,7 +192,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
 
   // put the debated instruments on the live tape
   const watched = useMemo(() => {
-    const items: { key: string; name: string }[] = s.results.filter((r) => r.instrument_key).map((r) => ({ key: r.instrument_key, name: r.contract }));
+    const items: { key: string; name: string }[] = s.results.filter((r) => r.instrument_key).map((r) => ({ key: r.instrument_key, name: nameOf(r) }));
     const recent: { key: string; name: string }[] = [];
     for (const t of s.turns) for (const [k, v] of Object.entries<any>(t.live || {})) recent.push({ key: k, name: v.name });
     return [...items, ...recent.slice(-6)];
@@ -254,7 +276,7 @@ function debatedLabel(sym: string, s: S): string {
   if (!s.candidates.some((c) => c.symbol === sym)) return "";
   const d = s.debating[sym];
   if (d?.proposal) return ` (debated: ${d.proposal})`;
-  const first = d?.contracts?.[0]?.trading_symbol;
+  const first = d?.contracts?.[0] ? nameOf(d.contracts[0]) : "";
   return first ? ` (debating: ${first}${d.contracts.length > 1 ? ` +${d.contracts.length - 1}` : ""})` : " (debated)";
 }
 
@@ -329,7 +351,7 @@ function StrategyPanel({ symbols, s, meta }: { symbols: string[]; s: S; meta: an
               <tbody>
                 {s.options[sym].contracts.map((t: any) => (
                   <tr key={t.instrument_key}>
-                    <td>{t.contract}</td><td className="r num">{price(t.entry)}</td><td className="r num">{t.lots}</td>
+                    <td>{nameOf(t)}</td><td className="r num">{price(t.entry)}</td><td className="r num">{t.lots}</td>
                     <td className="r num">{pct(t.hist_prob_target)}</td><td className="r num">{pctRaw(t.theta_burn_pct, 0)}</td>
                     <td className="r num">{t.iv_hv_ratio?.toFixed(2) ?? "–"}</td>
                   </tr>
@@ -352,7 +374,7 @@ function StrategyPanel({ symbols, s, meta }: { symbols: string[]; s: S; meta: an
               <tbody>
                 {s.options[sym].spreads.map((t: any) => (
                   <tr key={t.instrument_key}>
-                    <td>{strategyLabel(t.strategy)}<span className="small" style={{ display: "block" }}>{t.contract}</span></td>
+                    <td>{strategyLabel(t.strategy)}<span className="small" style={{ display: "block" }}>{nameOf(t)}</span></td>
                     <td className="r num">{price(t.entry)} {t.credit ? "cr" : "dr"}</td>
                     <td className="r num up">{rupees(t.max_profit_per_lot)}</td>
                     <td className="r num down">{rupees(t.max_loss_per_lot)}</td>
@@ -419,7 +441,12 @@ function BudgetPanel({ budgets }: { budgets: Record<string, any> }) {
             return (
               <tr key={b.symbol}>
                 <td>{b.symbol}</td><td className="r num">{b.examined}</td><td className="r num">{b.fits}</td>
-                <td className="small">{top ? `${top[0]} (${top[1]})` : "–"}</td>
+                <td className="small">
+                  {top ? `${top[0]} (${top[1]})` : "–"}
+                  {!b.fits && b.closest && (
+                    <span style={{ display: "block" }}>Nearest: {nameOf(b.closest)}, {rupees(b.closest.cost_per_lot)} a lot ({b.closest.reason})</span>
+                  )}
+                </td>
               </tr>
             );
           })}
@@ -443,7 +470,7 @@ function BudgetPanel({ budgets }: { budgets: Record<string, any> }) {
               <tbody>
                 {fitting.map((f) => (
                   <tr key={`${f.symbol}-${f.instrument_key}`}>
-                    <td>{f.trading_symbol}{f.dte != null && <span className="small" style={{ display: "block" }}>{f.dte} days to expiry</span>}</td>
+                    <td>{nameOf(f)}{f.dte != null && <span className="small" style={{ display: "block" }}>{f.dte} days to expiry</span>}</td>
                     <td>{fitKind(f)}</td>
                     <td className="r num">{price(f.entry)}</td>
                     <td className="r num">{f.lots} × {f.lot_size}</td>
@@ -520,7 +547,7 @@ function VerifyView({ v }: { v: any }) {
   return (
     <>
       <div className="facts">
-        <div><span>Instrument</span>{v.contract}</div>
+        <div><span>Instrument</span>{nameOf(v)}</div>
         <div><span>Strategy</span>{strategyLabel(v.strategy)}</div>
         <div><span>Setup</span>{setupLabel(v.setup_id)}</div>
         <div><span>Entry, stop, target</span><span className="num" style={{ display: "inline", color: "inherit", fontSize: 13.5 }}>{price(v.entry)}, {price(v.stop)}, {price(v.target)}</span></div>
@@ -543,7 +570,7 @@ function Legs({ legs }: { legs: any[] }) {
       {legs.map((l) => (
         <div className="leg" key={l.instrument_key}>
           <span className={`side-tag ${l.side === "BUY" ? "buy" : "sell"}`}>{l.side}</span>
-          <span>{l.trading_symbol}</span>
+          <span>{nameOf(l)}</span>
           <span className="num muted">@ {price(l.live ?? l.price)}</span>
         </div>
       ))}
@@ -652,7 +679,7 @@ function LiveMeter({ r, live }: { r: any; live: number | null | undefined }) {
 function callLine(r: any): string {
   if (r.action) return r.action;
   if (!r.contract) return "";
-  return `${strategyLabel(r.strategy)} ${r.lots ?? 1} × ${r.lot_size ?? 1} ${r.contract} @ ${price(r.entry)}`;
+  return `${strategyLabel(r.strategy)} ${r.lots ?? 1} × ${r.lot_size ?? 1} ${nameOf(r)} @ ${price(r.entry)}`;
 }
 
 function YourCall({ results, noTrade, status, inputs }: { results: any[]; noTrade: any; status: string; inputs: any }) {
@@ -717,7 +744,7 @@ function YourCall({ results, noTrade, status, inputs }: { results: any[]; noTrad
           <p><b>No trade today.</b> {noTrade.reason}</p>
           {c && (
             <p className="small">
-              Closest idea: {c.trading_symbol} at {price(c.entry)} ({c.lot_size} qty per lot) costs {rupees(c.cost_per_lot)} and risks {rupees(c.risk_per_lot)} per lot
+              Closest idea: {nameOf(c)} at {price(c.entry)} ({c.lot_size} qty per lot) costs {rupees(c.cost_per_lot)} and risks {rupees(c.risk_per_lot)} per lot
               {noTrade.need_risk_pct ? `. With your capital${inputs?.capital ? ` of ${rupees(inputs.capital)}` : ""}, it needs a max loss of about ${noTrade.need_risk_pct}% per trade` : ""}.
               {" "}You can raise it with “Edit budget” above or start a new run; only do that if you can really afford that loss.
             </p>
@@ -737,7 +764,7 @@ function Seal({ r, quotes }: { r: any; quotes: Record<string, any> }) {
     <div className={`seal ${r.decision.toLowerCase()}`} aria-live="polite">
       <div className="word">{word}</div>
       <div>
-        <div className="what">{r.symbol}{r.contract ? `: ${strategyLabel(r.strategy)} ${r.contract}` : ""}</div>
+        <div className="what">{r.symbol}{r.contract ? `: ${strategyLabel(r.strategy)} ${nameOf(r)}` : ""}</div>
         <div className="small">{r.summary}</div>
         {r.legs && <Legs legs={r.legs} />}
         {r.contract && (
