@@ -7,6 +7,7 @@ import { api, post } from "@/lib/api";
 import { rupees, strategyLabel, when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
 import BudgetFields, { budgetError } from "@/components/BudgetFields";
+import AutoWatch from "@/components/AutoWatch";
 
 type Meta = {
   universe: string[];
@@ -89,6 +90,8 @@ export default function Desk() {
           </p>
         </div>
       </div>
+
+      <AutoWatch />
 
       <div className="grid-desk">
         <form className="panel" onSubmit={start} noValidate>

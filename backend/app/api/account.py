@@ -7,6 +7,7 @@ portfolio Greeks, portfolio heat (total open risk) and whether the daily loss lo
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -211,3 +212,54 @@ def momentum_scan(user: User = Depends(current_user)):
     if not sc:
         raise HTTPException(400, "The scanner is not running on this server.")
     return {"alerts": sc.tick(), "status": sc.status()}
+
+
+class AutoWatchIn(BaseModel):
+    on: bool | None = None
+    capital: float | None = Field(None, gt=0)
+    risk_pct: float | None = Field(None, gt=0, le=20)
+    target_r: float | None = Field(None, gt=0.2, le=10)
+    hold_days: int | None = Field(None, ge=1, le=30)
+    max_ideas: int | None = Field(None, ge=1, le=10)
+    min_chance: float | None = Field(None, ge=0, le=0.95)
+    symbols: str | None = None
+    index_options: bool | None = None
+    stock_options: bool | None = None
+
+
+@router.get("/autowatch")
+def autowatch_get(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    from ..autowatch import ideas_for, prefs
+
+    u = db.get(User, user.id)
+    aw = getattr(services(), "autowatch", None)
+    return {"settings": prefs(u), "ideas": ideas_for(user.id), "running": bool(aw and aw._thread and aw._thread.is_alive()),
+            "plan_times": ["09:25", "11:30", "13:30"]}
+
+
+@router.put("/autowatch")
+def autowatch_put(body: AutoWatchIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    from ..autowatch import prefs
+
+    u = db.get(User, user.id)
+    cur = prefs(u)
+    cur.update({k: v for k, v in body.model_dump().items() if v is not None})
+    if cur.get("symbols"):
+        cur["symbols"] = ",".join(x.strip().upper() for x in str(cur["symbols"]).split(",") if x.strip())
+    u.auto_watch = cur
+    db.commit()
+    return {"settings": cur}
+
+
+@router.post("/autowatch/plan")
+def autowatch_plan(user: User = Depends(current_user)):
+    """Pick the watch list now (also outside market hours, using last prices)."""
+    from ..autowatch import ideas_for
+    from ..market.base import market_open
+
+    aw = getattr(services(), "autowatch", None)
+    if aw is None:
+        raise HTTPException(400, "Auto watch is not running on this server.")
+    note = "" if market_open() else "Market is closed: these use last prices. The list is picked again at 9:25."
+    aw.plan(user.id, force_note=note)
+    return {"ideas": ideas_for(user.id)}
