@@ -29,6 +29,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 async def lifespan(_app: FastAPI):
     init_db()
     svc = init_services()
+    tg = getattr(svc, "telegram", None)
+    if tg is not None and tg.token_problem:
+        logging.getLogger(__name__).warning(tg.token_problem)
     with session_scope() as db:  # runs interrupted by a restart cannot continue mid-step
         db.execute(update(Run).where(Run.status.in_(["running", "queued"]))
                    .values(status="failed", error="The server restarted while this run was in progress."))

@@ -50,7 +50,13 @@ def health():
             "orders_enabled": s.orders_enabled, "telegram": s.telegram_configured,
             "gemini_keys": svc.brains.pool.status() if svc.brains.pool else [], "auth_required": True, "logins": True,
             "database": "postgres" if s.is_postgres else "sqlite", "time": now_ist().isoformat(timespec="seconds"),
-            "tape": TAPE.get(s.data_mode, [])}
+            "tape": TAPE.get(s.data_mode, []), "warm_up": _warm()}
+
+
+def _warm() -> dict:
+    from ..state import WARM
+
+    return dict(WARM)
 
 
 TAPE = {

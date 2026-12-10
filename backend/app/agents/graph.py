@@ -22,7 +22,8 @@ from sqlalchemy import select
 
 from ..config import Settings
 from ..db import session_scope
-from ..engine.budget import FilterInputs, run_budget_filter
+from ..engine.target_odds import rank_fits, target_odds
+from ..engine.budget import fit_row, FilterInputs, run_budget_filter
 from ..engine.lab import analyze_underlying, candidate_score, flatten, option_report
 from ..engine.setups import SETUP_INFO
 from ..market.base import IST, MarketData, now_ist, today_ist
@@ -243,7 +244,12 @@ def build_graph(svc: Services, checkpointer):
                 gift = svc.gift.cue_for_agents()
             except Exception as exc:
                 log.info("GIFT Nifty unavailable: %s", exc)
+        per_symbol: dict[str, tuple] = {}
         for sym, key, candles, br in prepared:
+            try:
+                per_symbol[sym] = (br.fits, target_odds(br.fits, candles, br.spot, inp["hold_days"], today, s.risk_free_rate))
+            except Exception as exc:
+                log.info("target odds for %s failed: %s", sym, exc)
             atm_iv = None
             for chain in br.chains.values():
                 atm = chain.atm_strike()
@@ -269,6 +275,8 @@ def build_graph(svc: Services, checkpointer):
         top = built[: inp.get("max_candidates") or s.top_n]
         funnel["debated"] = len(top)
         emit({"type": "stage", "stage": "tests", "status": "done", "detail": funnel})
+        emit({"type": "shortlist", "items": shortlist(per_symbol, {c["symbol"] for c in top}),
+              "hold_days": inp["hold_days"], "target_r": inp.get("target_r") or s.target_r})
         if not top:
             emit(_no_trade(inp, funnel, misses))
         emit({"type": "candidates", "items": [{"symbol": c["symbol"], "score": c["score"], "mode": c["report"].get("mode"),
@@ -532,6 +540,16 @@ def build_graph(svc: Services, checkpointer):
     g.add_edge("judge", "record")
     g.add_edge("record", "next_candidate")
     return g.compile(checkpointer=checkpointer)
+
+
+def shortlist(per_symbol: dict, debated: set[str], limit: int = 15) -> list[dict]:
+    """Contracts that fit the budget, ranked by the chance of hitting YOUR target before the stop (no strategy needed)."""
+    rows = []
+    for r in rank_fits(per_symbol, debated, limit):
+        f, o = r["f"], r["odds"]
+        rows.append({**fit_row(f), "symbol": r["symbol"], "debated": r["debated"], "stop": f.get("stop"), "target": f.get("target"),
+                     "volume_lots": f.get("volume_lots"), **o})
+    return rows
 
 
 def _no_trade(inp: dict, funnel: dict, misses: list[dict]) -> dict:

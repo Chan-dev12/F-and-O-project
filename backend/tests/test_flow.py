@@ -46,6 +46,12 @@ def test_full_debate_with_pause_and_question(client):
     assert st["status"] in ("paused", "completed"), st.get("error")
     events = client.get(f"/runs/{rid}/events", headers=H).json()["events"]
     types = {e["type"] for e in events}
+    sl = [e for e in events if e["type"] == "shortlist"]
+    assert sl, "the run lists the contracts most likely to hit your target"
+    items = sl[-1]["payload"]["items"]
+    assert items and all(0 <= i["p_target"] <= 1 for i in items)
+    assert [i["p_target"] for i in items] == sorted((i["p_target"] for i in items), reverse=True)
+    assert all(i["label"] and i["entry"] and i["target"] > i["entry"] > i["stop"] for i in items if i["kind"] in ("CE", "PE"))
     assert {"budget", "test", "live", "agent_done"} <= types
     # the debate names the contracts it is choosing between
     start = next(e for e in events if e["type"] == "candidate_start")
