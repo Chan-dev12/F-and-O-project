@@ -41,12 +41,13 @@ type S = {
   lastId: number;
   inputs: any;
   noTrade: any;
+  shortlist: any;
   debating: Record<string, { contracts: any[]; proposal?: string }>; // per symbol: what is on the table, what was proposed
   current?: string;
 };
 
 const init: S = { status: "running", stage: "data", doneStages: [], funnel: null, budgets: {}, tests: {}, context: {}, options: {},
-  candidates: [], turns: [], results: [], paused: null, error: "", lastId: 0, inputs: null, noTrade: null, debating: {} };
+  candidates: [], turns: [], results: [], paused: null, error: "", lastId: 0, inputs: null, noTrade: null, shortlist: null, debating: {} };
 
 function describeBudget(c: Record<string, any>) {
   const parts: string[] = [];
@@ -149,6 +150,7 @@ function reducer(s: S, ev: { name: string; data: any }): S {
     case "qa_question": turns.push({ id: ++seq, kind: "you", text: p.question, open: false }); return { ...next, turns };
     case "qa_answer": { const i = ensure("answer"); upd(i, { open: false, data: p.item }); return { ...next, turns }; }
     case "no_trade": return { ...next, noTrade: p };
+    case "shortlist": return { ...next, shortlist: p };
     case "verdict": return { ...next, results: [...s.results, p.data], stage: "verdict", turns };
     case "paused": return { ...next, status: "paused", paused: p.payload };
     case "resumed": return { ...next, status: "running", paused: null };
@@ -243,6 +245,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
 
       {s.status === "failed" && <div className="panel" role="alert"><h3>The run stopped</h3><p>{s.error || run?.error}</p></div>}
 
+      <BestForTarget sl={s.shortlist} status={s.status} />
       <YourCall results={s.results} noTrade={s.noTrade} status={s.status} inputs={inputs} />
 
       <section className="panel">
@@ -843,5 +846,63 @@ function AskBar({ id, s }: { id: string; s: S }) {
         ))}
       </div>
     </div>
+  );
+}
+
+function BestForTarget({ sl, status }: { sl: any; status: string }) {
+  const [chart, setChart] = useState<{ key: string; name: string } | null>(null);
+  if (!sl) {
+    return status === "running" || status === "queued"
+      ? <section className="panel call-card"><h2>Best contracts for your target</h2><p className="small">Checking every contract that fits your budget…</p></section>
+      : null;
+  }
+  const items: any[] = sl.items || [];
+  const pc = (x?: number) => (x == null ? "–" : `${Math.round(x * 100)}%`);
+  const q = (f: any) => {
+    if (f.kind !== "CE" && f.kind !== "PE") return f.symbol;
+    const d = new Date(String(f.expiry).slice(0, 10) + "T00:00:00");
+    return `${f.symbol} ${f.strike} ${f.kind} ${d.getDate()} ${d.toLocaleString("en-IN", { month: "short" }).toUpperCase()}`;
+  };
+  return (
+    <section className="panel call-card" aria-label="Best contracts for your target">
+      <div className="panel-title">
+        <h2>Best contracts for your target</h2>
+        <span className="small">Fit your budget · ranked by the chance of hitting your target first · hold {sl.hold_days} day{sl.hold_days > 1 ? "s" : ""}</span>
+      </div>
+      {items.length === 0 ? (
+        <p className="small">Nothing fits your capital and max loss. See the Budget filter below for what dropped each symbol.</p>
+      ) : (
+        <div className="scroll-x">
+          <table className="table tight">
+            <thead>
+              <tr><th>Buy</th><th className="r">Price</th><th className="r">Lots</th><th className="r">Target</th><th className="r">Stop</th>
+                <th className="r">Hits target</th><th className="r">Hits stop</th><th className="r">Avg result / lot</th><th></th></tr>
+            </thead>
+            <tbody>
+              {items.map((f, i) => (
+                <tr key={f.instrument_key}>
+                  <td><b>{f.label || f.trading_symbol}</b>{i === 0 && <span className="chip working" style={{ marginLeft: 6 }}>best odds</span>}
+                    <span className="small" style={{ display: "block" }}>{f.dte} days to expiry · needs {f.move_to_target_pct > 0 ? "+" : ""}{f.move_to_target_pct}% in {f.symbol}{f.debated ? " · debated below" : ""}</span></td>
+                  <td className="r num">{price(f.entry)}</td>
+                  <td className="r num">{f.lots} × {f.lot_size}</td>
+                  <td className="r num up">{price(f.target)}<span className="small" style={{ display: "block" }}>+{rupees(f.reward_lot)}/lot</span></td>
+                  <td className="r num down">{price(f.stop)}<span className="small" style={{ display: "block" }}>−{rupees(f.risk_lot)}/lot</span></td>
+                  <td className="r num"><b>{pc(f.p_target)}</b></td>
+                  <td className="r num">{pc(f.p_stop)}</td>
+                  <td className={`r num ${f.exp_pnl_lot >= 0 ? "up" : "down"}`}>{f.exp_pnl_lot >= 0 ? "+" : "−"}{rupees(Math.abs(f.exp_pnl_lot))}</td>
+                  <td className="r" style={{ whiteSpace: "nowrap" }}>
+                    <a className="btn ghost small" href={`/analyze?q=${encodeURIComponent(q(f))}`}>Analyze</a>
+                    <button className="btn ghost small" type="button" onClick={() => setChart({ key: f.instrument_key, name: f.label || f.trading_symbol })}>Chart</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="small">Chances come from 1,500 price paths drawn from how each stock or index really moves; if neither level is hit,
+        you exit at the end of the hold. They are estimates, not promises. Not financial advice.</p>
+      {chart && <ChartModal instrumentKey={chart.key} title={chart.name} option={/Call|Put|CE|PE/.test(chart.name)} onClose={() => setChart(null)} />}
+    </section>
   );
 }

@@ -29,10 +29,26 @@ class Telegram:
     def configured(self) -> bool:
         return bool(self.s.telegram_bot_token)
 
+    @property
+    def token_problem(self) -> str | None:
+        """A bot token is '<bot number>:<secret>', e.g. 1234567890:AAF...; catch the usual copy mistakes."""
+        tok = self.s.telegram_bot_token
+        if not tok:
+            return None
+        if ":" not in tok:
+            return ("TELEGRAM_BOT_TOKEN is missing its first part. A token looks like 1234567890:AAF... (the bot's "
+                    "number, a colon, then the secret). Copy the whole line from @BotFather (/mybots > your bot > API Token).")
+        num, secret = tok.split(":", 1)
+        if not num.isdigit() or len(secret) < 30:
+            return "TELEGRAM_BOT_TOKEN doesn't look complete. Copy the whole token from @BotFather again."
+        return None
+
     def send(self, text: str, chat_id: str | None = None) -> tuple[bool, str]:
         chat = chat_id or self.s.telegram_chat_id
         if not (self.s.telegram_bot_token and chat):
             return False, "Telegram is not set up (server TELEGRAM_BOT_TOKEN plus your chat id)."
+        if self.token_problem:
+            return False, self.token_problem
         try:
             r = httpx.post(f"https://api.telegram.org/bot{self.s.telegram_bot_token}/sendMessage",
                            json={"chat_id": chat, "text": text[:4000],
@@ -56,6 +72,8 @@ class Telegram:
 
     def bot(self) -> dict:
         """The bot's username (needed for the link). Raises with a plain message if the token is wrong."""
+        if self.token_problem:
+            raise RuntimeError(self.token_problem)
         if Telegram._me is None:
             Telegram._me = self._api("getMe")
         return Telegram._me

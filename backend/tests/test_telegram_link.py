@@ -12,7 +12,7 @@ def test_explain_maps_common_errors():
 
 
 def test_link_finds_chat_from_start_message(monkeypatch):
-    tg = Telegram(Settings(telegram_bot_token="123:abc"))
+    tg = Telegram(Settings(telegram_bot_token="123456789:" + "A" * 35))
     Telegram._me = None
     calls = []
 
@@ -58,3 +58,11 @@ def test_bot_link_in_chat_id_is_ignored():
 def test_pasted_token_newline_is_stripped():
     assert Settings(telegram_bot_token="123:abc\n").telegram_bot_token == "123:abc"
     assert Settings(telegram_bot_token="  123:abc \r\n").telegram_bot_token == "123:abc"
+
+
+def test_token_without_bot_number_is_explained():
+    tg = Telegram(Settings(telegram_bot_token="AAFSA8GQyiykpeb9apf3-FWZabcdefghijklmnop"))
+    assert "first part" in tg.token_problem
+    ok, msg = tg.send("hi", "123")
+    assert not ok and "1234567890:AAF" in msg
+    assert Telegram(Settings(telegram_bot_token="1234567890:" + "A" * 35)).token_problem is None

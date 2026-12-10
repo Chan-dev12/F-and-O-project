@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 
 from .config import get_settings
 from .db import psycopg_url
@@ -122,7 +123,41 @@ def init_services() -> AppServices:
     graph_services.gift = _svc.gift
     _svc.gift.start()
     log.info("services ready: data=%s broker=%s llm=%s checkpointer=%s", md.name, broker.name, brains.mode, kind)
+    if s.warmup_on_start:
+        threading.Thread(target=_warm_up, args=(s, md), name="warm-up", daemon=True).start()
     return _svc
+
+
+WARM: dict = {"state": "idle", "contracts": False, "candles": 0, "symbols": 0, "seconds": None, "error": None}
+
+
+def _warm_up(s, md) -> None:
+    """Load the slow, once-a-day data in the background right after start-up, so the first search or debate
+    doesn't wait for it: Angel One's instrument file, then a day of price history for every watched symbol."""
+    import time as _t
+
+    t0 = _t.monotonic()
+    syms = list(dict.fromkeys(["NIFTY", "BANKNIFTY", *s.universe_list]))
+    WARM.update(state="running", symbols=len(syms), candles=0, error=None)
+    try:
+        cons = md.contracts(syms)
+        WARM["contracts"] = True
+        for sym in syms:
+            c = cons.get(sym) or []
+            if not c:
+                continue
+            key = next((x.underlying_key for x in c if x.instrument_type != "EQ"), c[0].underlying_key)
+            try:
+                md.daily_candles(key, s.history_years, symbol=sym)
+                WARM["candles"] += 1
+            except Exception as exc:
+                log.info("warm-up candles for %s failed: %s", sym, exc)
+        WARM["state"] = "done"
+    except Exception as exc:
+        WARM.update(state="failed", error=str(exc)[:200])
+        log.warning("warm-up failed: %s", exc)
+    WARM["seconds"] = round(_t.monotonic() - t0, 1)
+    log.info("warm-up %s in %ss (%d/%d symbols)", WARM["state"], WARM["seconds"], WARM["candles"], len(syms))
 
 
 def services() -> AppServices:

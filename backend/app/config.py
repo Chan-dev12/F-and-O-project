@@ -117,6 +117,7 @@ class Settings(BaseSettings):
     )
     index_symbol: str = "NIFTY"
     history_years: int = 6
+    warmup_on_start: bool = True  # load instrument list and price history in the background at start-up
     top_n: int = 3
     expiries_per_underlying: int = 2
     risk_free_rate: float = 0.065
