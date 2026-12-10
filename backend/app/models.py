@@ -11,6 +11,7 @@ alerts             - stop / target / trailing-stop / WAIT-trigger alerts from th
 broker_orders      - orders sent to Angel One (or paper-recorded) after you confirmed them
 news_items         - web headlines (India and world) with their likely market impact
 budget_changes     - budget edits made while a debate is running
+watch_ideas        - auto-watch: contracts picked each morning with an entry price to wait for
 users              - logins; every row above that belongs to a person carries user_id
 """
 
@@ -288,6 +289,7 @@ class User(Base):
     orders_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     telegram_chat_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     momentum_alerts: Mapped[bool] = mapped_column(Boolean, default=True)  # premium-spike and opening alerts
+    auto_watch: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"on", capital, risk_pct, target_r, hold_days, ...}
 
 
 class MarketNote(Base):
@@ -298,3 +300,32 @@ class MarketNote(Base):
     key: Mapped[str] = mapped_column(String(40), primary_key=True)
     value: Mapped[dict] = mapped_column(JSON, default=dict)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WatchIdea(Base):
+    """A contract the auto-watch picked: alert when its premium touches the entry price."""
+
+    __tablename__ = "watch_ideas"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    symbol: Mapped[str] = mapped_column(String(32))
+    instrument_key: Mapped[str] = mapped_column(String(64))
+    label: Mapped[str] = mapped_column(String(80))
+    kind: Mapped[str] = mapped_column(String(8))
+    strike: Mapped[float | None] = mapped_column(Float, nullable=True)
+    expiry: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    lot_size: Mapped[int] = mapped_column(Integer, default=1)
+    lots: Mapped[int] = mapped_column(Integer, default=1)
+    price_at_pick: Mapped[float] = mapped_column(Float)
+    entry: Mapped[float] = mapped_column(Float)          # buy when the premium touches this
+    entry_high: Mapped[float] = mapped_column(Float)     # ...up to this
+    stop: Mapped[float] = mapped_column(Float)
+    target: Mapped[float] = mapped_column(Float)
+    p_target: Mapped[float] = mapped_column(Float, default=0.0)
+    exit_by: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="watching")  # watching|triggered|expired|missed
+    triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    triggered_price: Mapped[float | None] = mapped_column(Float, nullable=True)

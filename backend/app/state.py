@@ -22,6 +22,7 @@ class AppServices:
         self.contexts = contexts
         self.gift = None
         self.scanner = None
+        self.autowatch = None
 
     def ctx(self, user_id: str | None):
         """Market data, live prices and broker for one user (see contexts.py)."""
@@ -115,6 +116,11 @@ def init_services() -> AppServices:
     manager.start()
     if s.momentum_enabled:
         _svc.scanner.start()
+    from .autowatch import AutoWatch
+
+    _svc.autowatch = AutoWatch(s, contexts, tg)
+    if s.autowatch_enabled:
+        _svc.autowatch.start()
     if s.news_enabled:
         news.start()
     from .market.giftnifty import GiftNifty
@@ -174,6 +180,8 @@ def shutdown() -> None:
             _svc.manager.stop()
         if getattr(_svc, "scanner", None):
             _svc.scanner.stop()
+        if getattr(_svc, "autowatch", None):
+            _svc.autowatch.stop()
         if _svc.news:
             _svc.news.stop()
         if _svc.gift:

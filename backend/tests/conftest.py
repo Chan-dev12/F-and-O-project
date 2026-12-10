@@ -9,6 +9,7 @@ os.environ["APP_API_KEY"] = "test-key"
 os.environ["NEWS_ENABLED"] = "false"  # no web calls from tests
 os.environ["MOMENTUM_ENABLED"] = "false"  # tests run the scanner by hand
 os.environ["WARMUP_ON_START"] = "false"
+os.environ["AUTOWATCH_ENABLED"] = "false"
 os.environ["ADMIN_USERNAME"] = "admin"
 os.environ["ADMIN_PASSWORD"] = "admin-pass-123"
 os.environ["SECRET_KEY"] = "test-secret"

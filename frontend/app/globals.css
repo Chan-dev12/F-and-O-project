@@ -499,3 +499,5 @@ button.idx:hover .n { color: var(--brand); }
 .chart-tabs { display: flex; gap: 4px; margin-bottom: 8px; }
 .news-figs > div small { display: block; margin-top: 2px; color: var(--text-3); }
 .table-wrap { overflow-x: auto; }
+.aw-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 900px) { .aw-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
