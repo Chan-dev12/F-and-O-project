@@ -1,231 +1,348 @@
-# The Bench: three agents argue every trade
+# The Bench: AI-Assisted F&O Trading Desk
 
-You enter your capital and how much you can lose. The app keeps only trades that fit (cash stocks, stock
-options, index options, futures), tests every strategy on every symbol, and then three Gemini agents debate:
+**The Bench** is a decision-support platform for Indian equity derivatives (NSE F&O). It turns a trader's budget into a short list of trades that fit, backs each one with quantitative evidence, and puts every proposal through a structured debate between three AI agents before giving a verdict.
 
-1. **Decision Maker** proposes one trade with evidence from the tests and live prices, or says there's no setup.
-2. **Betrayer** argues against it: events, time decay, expensive options, thin backtests, price drift, and
-   **your own lessons from past losses**.
-3. **Judge** decides TAKE, WAIT (with a trigger) or SKIP. Hard risk rules run in code first and cannot be argued past.
+It connects to an **Angel One** demat account through the SmartAPI for live market data, account details and optional guarded orders. It sends alerts to **Telegram** and runs on free-tier infrastructure (Render, Vercel, Neon, Gemini).
 
-You can **pause the debate and ask questions** ("what if I hold for 5 days?"). The numbers are recalculated
-before the agents answer. Every call is journaled and scored afterwards, which feeds **lessons** and a
-**weekly report** (win rate, average R, Judge lift, Betrayer accuracy, which strategies work).
-
-It connects to **your Angel One account** (free SmartAPI): live prices, option chains with Greeks and OI,
-funds, positions, holdings, and **guarded orders** that are only sent after you preview them and type a
-confirmation. A **trade manager** watches stops and targets and alerts you in the app and on **Telegram**, and a
-**Gemini assistant** (the round button at the bottom right) answers questions about your account and debates.
-
-Everything runs on free tiers: Angel One SmartAPI, Gemini API free tier, Render free web service,
-Neon free Postgres, Vercel Hobby, Telegram bots. (Upstox and a demo mode are still supported.)
-
-**What a 10-year F&O risk manager would add, and this app now has:** defined-risk spreads (debit and credit)
-chosen by how expensive options are, open-interest analysis (PCR, max pain, call/put walls, futures build-up),
-portfolio heat (total open risk) and Greeks, volatility-scaled sizing, a worst-case (gap) check, your real
-day P&L from Angel One in the daily loss lock, and no new entries in the first 15 minutes or after 3 pm.
-See [docs/COMPARISON.md](docs/COMPARISON.md) for how this compares with other AI trading bots.
-
-```
-backend/    FastAPI + LangGraph (deploy to Render)
-frontend/   Next.js (deploy to Vercel)
-render.yaml Render blueprint for the backend
-```
-
-> Not financial advice. The system is built to say no often. Paper trade for at least ~100 logged decisions
-> before risking real money, and check the weekly report to see whether the Judge and Betrayer actually help.
+> **Disclaimer:** This software is for research and education. It is not investment advice and makes no guarantee of profit. Derivatives trading carries a high risk of loss. Paper-trade first, and only risk capital you can afford to lose.
 
 ---
 
-## 1. Run it on your laptop (5 minutes, no keys needed)
+## Table of contents
 
-Demo data and offline agents let you see the whole app before you sign up for anything.
+1. [Key capabilities](#key-capabilities)
+2. [How a decision is made](#how-a-decision-is-made)
+3. [Architecture](#architecture)
+4. [Technology stack](#technology-stack)
+5. [Quick start (local, no keys)](#quick-start-local-no-keys)
+6. [Configuration](#configuration)
+7. [Deployment](#deployment)
+8. [Using the application](#using-the-application)
+9. [Risk controls](#risk-controls)
+10. [Project structure](#project-structure)
+11. [Testing](#testing)
+12. [Known limitations](#known-limitations)
+
+---
+
+## Key capabilities
+
+### Trade discovery
+- **Budget-first filtering.** Only trades that fit your capital, maximum loss per trade and lot sizes are considered: index options, stock options, futures, cash equity and defined-risk spreads.
+- **Best contracts for your target.** Every contract that fits is ranked by its estimated chance of reaching your profit target before its stop within your holding period. The estimate comes from 1,500 simulated price paths, calibrated to each underlying's own volatility and trend.
+- **Strategy laboratory.** Nine strategies, each in a long and a short version, are backtested on up to 6 years of daily data per symbol. Three of them are chart-pattern strategies: classic patterns, reversal candles, and "look-alike" historical charts. Each strategy is graded A–D with an out-of-sample verdict.
+- **Market context.** The app reads:
+  - trend, volatility regime and gap risk;
+  - strength relative to Nifty;
+  - similar past days;
+  - implied vs. historical volatility;
+  - open-interest positioning: PCR, max pain, call/put walls and futures build-up.
+
+### The three-agent debate
+- **Decision Maker** proposes a single trade with cited evidence, or declines.
+- **Betrayer** argues against it, using events, time decay, option pricing, sample sizes and your own historical mistakes.
+- **Judge** returns **TAKE**, **WAIT** (with an explicit trigger) or **SKIP**.
+- Hard risk rules run in code before the Judge and cannot be argued past. Every number an agent cites is verified against the data.
+- You can pause the debate at any point and ask "what if" questions. The figures are recalculated before the agents answer.
+
+### Single-contract analysis ("Analyze a call")
+Search any option, for example `NIFTY 27000 CE 29 DEC`. Suggestions appear as you type, and every listed expiry is available. The analysis includes:
+- **An executable plan:** LIMIT entry range, stop, two targets and an exit time.
+- **Probabilities:** the chance of reaching target or stop, and the cost of time decay.
+- **Contract details:** the option Greeks, moneyness, breakeven and liquidity.
+- **Chart context:** chart patterns and look-alike historical charts.
+- **News impact:**
+  - a news "tilt" built from recent headlines, weighted by impact, freshness and relevance;
+  - the probability that the premium is higher at exit, with and without news;
+  - upcoming events with their typical moves.
+- **Interactive candlestick charts** for the index, stock or option, with plan levels overlaid.
+- **One-click paper trading** with automatic exits.
+
+### Automation and alerts
+- **Auto watch.** Three times a day (9:25, 11:30, 13:30) the app picks the best contracts for your saved budget. For each one it sets an entry price slightly below the market, with stop and target. It sends the list to Telegram, then an **"Entry now"** alert when a premium reaches its entry zone.
+- **Momentum scanner.** Every minute during market hours it watches near-the-money options. It alerts on unusual premium spikes that have real traded volume behind them, and explains the likely cause: stock news, market news or price action. A **9:20 opening report** summarises gaps and the biggest gainers.
+- **Trade manager.** It monitors open trades for stop, target, trailing to breakeven and time exits. Paper trades are closed automatically; real trades are alerted only.
+- **Telegram integration.**
+  - One-tap linking from *My settings*.
+  - Debate results, entry alerts, risk alerts and high-impact news, each routed to the right user's chat.
+
+### Learning loop
+- Every decision is journaled and scored after its holding period.
+- Repeated losing patterns become **lessons**, which the Betrayer enforces in later debates.
+- A **weekly report** measures win rate, average R (profit as a multiple of planned risk), Judge lift, Betrayer accuracy and per-strategy performance.
+
+### Platform
+- **Multi-user.** Admin-managed accounts, each with isolated data, its own Telegram chat and its own Angel One credentials (encrypted at rest).
+- **Guarded live orders.** Every order has a preview, a re-run of the risk checks, a typed confirmation and a value cap. Orders are LIMIT only, and live trading is off by default and switched on per user.
+- **Gemini assistant** with read-only access to your account and debates.
+- **Fast start-up.** Instrument lists and price history are cached daily and pre-loaded in the background, and API rate limits are respected automatically.
+
+---
+
+## How a decision is made
+
+```mermaid
+flowchart LR
+    A[Your budget<br/>capital · max loss · target · hold] --> B[Budget filter<br/>lots, liquidity, delta, spread]
+    B --> C[Target odds<br/>Monte Carlo per contract]
+    B --> D[Strategy lab<br/>backtests · context · OI]
+    D --> E[Decision Maker]
+    E --> F[Verifier<br/>numbers re-checked in code]
+    F --> G[Betrayer<br/>+ your lessons]
+    G --> H[Risk gate<br/>hard rules]
+    H --> I[Judge<br/>TAKE · WAIT · SKIP]
+    C --> J[Best contracts<br/>for your target]
+    I --> K[Journal → Lessons → Weekly report]
+```
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph Client
+        UI[Next.js web app<br/>Vercel]
+        TG[Telegram]
+    end
+    subgraph Server[FastAPI backend · Render]
+        API[REST API + auth]
+        LG[LangGraph debate engine]
+        ENG[Quant engine<br/>budget · backtests · odds · OI · patterns]
+        BG[Background services<br/>trade manager · momentum scanner · auto watch · news · warm-up]
+    end
+    DB[(Neon Postgres)]
+    AO[Angel One SmartAPI]
+    GM[Gemini API]
+    NEWS[Google News RSS]
+
+    UI <--> API
+    API --> LG --> ENG
+    API --> ENG
+    BG --> ENG
+    LG --> GM
+    ENG --> AO
+    BG --> AO
+    BG --> NEWS
+    BG --> TG
+    API <--> DB
+    LG <--> DB
+```
+
+---
+
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | Next.js 16, React 19, TypeScript, server-sent events for live debate streaming |
+| Backend | Python 3.13, FastAPI, LangGraph (state machine with pause/resume), SQLAlchemy |
+| Quant engine | pandas, NumPy; Black-Scholes pricing, vectorised Monte Carlo, walk-forward backtests |
+| AI | Google Gemini (multi-key, multi-model fallback); a rule-based offline mode needs no keys |
+| Market data and broker | Angel One SmartAPI (quotes, depth, OI, Greeks, candles, funds, positions, orders); Upstox and a demo data mode are also supported |
+| Database | PostgreSQL (Neon) in production, SQLite locally; LangGraph checkpoints stored in Postgres |
+| Hosting | Render (backend), Vercel (frontend) |
+| Notifications | Telegram Bot API |
+
+---
+
+## Quick start (local, no keys)
+
+The demo data mode and offline agents let you explore the whole application without any accounts.
+
+**Prerequisites:** Python 3.11+ and Node.js 20+.
 
 ```bash
-# backend
+# Backend
 cd backend
-python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
-cp .env.example .env                                   # leave DATA_MODE=demo, LLM_MODE=offline
+cp .env.example .env                                  # DATA_MODE=demo, LLM_MODE=offline
 uvicorn app.main:app --reload --port 8000
 
-# frontend (second terminal)
+# Frontend (second terminal)
 cd frontend
 npm install
-cp .env.example .env.local                             # NEXT_PUBLIC_API_URL=http://localhost:8000
-npm run dev                                            # open http://localhost:3000
+cp .env.example .env.local                            # NEXT_PUBLIC_API_URL=http://localhost:8000
+npm run dev                                           # http://localhost:3000
 ```
 
-On the Lessons page, click **Add demo history** to fill six weeks of simulated trades so Lessons and the
-Weekly report have data. Run the tests with `cd backend && pytest -q`.
+On first launch you are asked to create the admin account. To fill the Lessons and Weekly report pages with simulated history, click **Lessons → Add demo history**.
 
 ---
 
-## 2. Get the free keys
+## Configuration
 
-### Angel One SmartAPI (your demat account: data, account and orders)
-1. Log in at **smartapi.angelone.in** with your Angel One client ID, then **Add App**:
-   - **App name:** anything, e.g. `TradeAnalysis`.
-   - **Redirect URL:** your Vercel URL (e.g. `https://your-app.vercel.app`). The backend logs in with client
-     code + MPIN + TOTP, so this URL is never called, but it must be a real `https://` address (localhost is rejected).
-   - **Postback URL:** leave blank.
-   - **Primary static IP:** the IP your *orders* will come from. Angel One checks it only for place/modify/cancel
-     order and GTT calls; quotes, candles, Greeks, funds and positions work from any IP, including Render.
-     One IP can be linked to only one client code, and you can change it at most once a calendar week.
-     If you only want analysis and alerts, enter your current home IP (search "what is my ip").
-2. Copy the **API key** → `ANGEL_API_KEY`.
-3. In the SmartAPI dashboard, **enable TOTP** and copy the text secret shown under the QR code → `ANGEL_TOTP_SECRET`.
-   The backend generates the 6-digit code itself, so no daily manual login is needed.
-4. `ANGEL_CLIENT_CODE` = your Angel One client ID, `ANGEL_MPIN` = your 4-digit MPIN.
-5. Set `DATA_MODE=angelone`. Keep `ORDERS_ENABLED=false` until you have tested the whole flow in paper mode.
+All settings are environment variables. The full list is in `backend/.env.example`. The most important ones:
 
-**Real orders and the static IP.** Since 1 April 2026 Angel One accepts API orders only from the registered static
-IP. Render's free plan has no static IP, so from Render the order ticket works in **paper mode only**. To send real
-orders, run the backend on a machine with your registered IP (your home PC if your ISP gives a fixed IP, or a small
-VPS) and set `ORDERS_ENABLED=true` there. Orders are LIMIT only (market and IOC orders are not allowed for algos),
-each one needs a fresh preview plus the typed phrase `PLACE ORDER`, and `MAX_ORDER_VALUE` caps every order.
+### Core
 
-### Telegram alerts (optional, free)
-1. In Telegram, message **@BotFather** → `/newbot` → copy the token → `TELEGRAM_BOT_TOKEN`.
-2. Send your new bot any message, then open `https://api.telegram.org/bot<token>/getUpdates` and copy the
-   number after `"chat":{"id":` → `TELEGRAM_CHAT_ID`.
-3. Use **Account → Test Telegram** in the app to check it.
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Postgres connection string (Neon). **Required in production.** Without it, data is stored in a temporary file that is erased on every redeploy. |
+| `SECRET_KEY` | Signs sessions and encrypts stored broker keys. |
+| `APP_API_KEY` | Master key; used once to create the admin account. |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Optional. Creates the admin automatically on start-up. |
+| `FRONTEND_ORIGINS` | Your Vercel URL(s), comma-separated (CORS). |
+| `DATA_MODE` | `angelone`, `upstox` or `demo`. |
+| `LLM_MODE` | `gemini` or `offline`. |
 
-### Upstox Analytics Token (optional alternative data source)
-1. You need an Upstox account. Open **account.upstox.com/developer/apps** and create an app (any name;
-   redirect URL `http://127.0.0.1` is fine because the app never places orders).
-2. Open the **Analytics** tab and click **Generate Token**, then confirm.
-3. Copy the token. It is read-only, free, and valid for one year. Only one can be active per account, so
-   generating a new one revokes the old one.
+### Angel One
 
-### Gemini API keys (the agents)
-1. Go to **aistudio.google.com/apikey** and create a key.
-2. Up to four keys are supported (`GEMINI_API_KEY_1` to `_4`). They are tried in order: a key that hits its
-   quota rests for about a minute, and an invalid key is skipped. **Keys in the same Google project share one
-   quota**, so a second key only adds capacity if it is in a different project. Check Google's terms before
-   spreading usage across projects.
-3. Default models: `gemini-3.8-flash`, falling back to `gemini-3.5-flash-lite`. Change `GEMINI_MODELS` if
-   Google renames them.
-4. Free-tier prompts may be used by Google to improve its products, so don't put anything private in your
-   symbols or questions.
+| Variable | Purpose |
+|---|---|
+| `ANGEL_API_KEY` | SmartAPI app key. |
+| `ANGEL_CLIENT_CODE`, `ANGEL_MPIN` | Your client ID and MPIN. |
+| `ANGEL_TOTP_SECRET` | TOTP secret; the server generates the login codes itself. |
+| `ORDERS_ENABLED` | `false` by default. Real orders also require each user to opt in. |
+| `MAX_ORDER_VALUE` | Hard cap per order (default ₹2,00,000). |
 
----
+### AI and notifications
 
-## 3. Create the database (Neon, free, never expires)
+| Variable | Purpose |
+|---|---|
+| `GEMINI_API_KEY_1` … `_4` | Up to four keys, tried in order with automatic quota fallback. |
+| `GEMINI_MODELS` | Models in order of preference (default `gemini-3.8-flash,gemini-3.5-flash-lite`). |
+| `TELEGRAM_BOT_TOKEN` | Full token from @BotFather, in the form `1234567890:AAF…`. Each user links their own chat in the app. |
 
-Render's free Postgres is deleted after 30 days, so use Neon instead.
+### Feature switches and tuning
 
-1. Sign up at **neon.com** and click **New project**.
-   - Name: `bench`. Postgres version: latest. **Region: AWS Asia Pacific (Singapore)**, which is close to India
-     and to Render's Singapore region.
-2. On the project dashboard, click **Connect**. Choose database `neondb`, role `neondb_owner`, and turn
-   **Connection pooling off** (the direct connection is simplest for this app).
-3. Copy the connection string. It looks like:
-   `postgresql://neondb_owner:XXXX@ep-cool-name-123456.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`
-4. That string becomes `DATABASE_URL` on Render. **You don't create any tables yourself.** On first start the
-   backend creates its tables (`runs`, `run_events`, `decisions`, `trades`, `lessons`, `calendar_events`,
-   `weekly_reports`, `iv_history`, `alerts`, `broker_orders`, `news_items`, `budget_changes`) plus LangGraph's checkpoint tables, which make paused debates survive restarts.
-
-### Access the database
-- **In the browser:** Neon dashboard, then **SQL Editor**.
-- **From a terminal:** `psql "postgresql://neondb_owner:XXXX@ep-...neon.tech/neondb?sslmode=require"`
-- **Desktop app:** DBeaver, TablePlus or pgAdmin. New PostgreSQL connection, paste the same details, SSL = require.
-
-Useful queries:
-```sql
--- your journal
-select created_at, contract, mode, entry_price, exit_price, pnl, r_multiple from trades order by created_at desc limit 20;
--- every call the agents made, with the scored outcome
-select created_at, underlying, decision, decided_by, contract, outcome_r from decisions order by created_at desc limit 30;
--- lessons the Betrayer is checking
-select text, n, loss_rate, avg_r, severity, muted from lessons where active order by loss_rate desc;
--- upcoming events you entered
-select * from calendar_events where date >= current_date order by date;
-```
-**Backups:** the free plan has only a limited restore history, so keep your own copy now and then:
-`pg_dump "<connection string>" > bench-backup.sql`.
-
----
-
-## 4. Deploy the backend to Render (free)
-
-1. Push this folder to a GitHub repository.
-2. In Render: **New > Blueprint**, pick the repo. Render reads `render.yaml` and creates `bench-backend`
-   (free plan, root directory `backend`). Choose the **Singapore** region if asked.
-3. Fill in the environment variables it asks for:
-   | Variable | Value |
-   |---|---|
-   | `DATABASE_URL` | your Neon connection string |
-   | `ANGEL_API_KEY`, `ANGEL_CLIENT_CODE`, `ANGEL_MPIN`, `ANGEL_TOTP_SECRET` | from step 2 |
-   | `ORDERS_ENABLED` | `false` on Render (no static IP there) |
-   | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional, for alerts on your phone |
-   | `GEMINI_API_KEY_1` … `_4` | your Gemini keys (only the first is required) |
-   | `FRONTEND_ORIGINS` | your Vercel URL, e.g. `https://bench-yourname.vercel.app` (add after step 5) |
-   | `APP_API_KEY` | generated automatically; copy it from the Environment tab |
-4. Deploy, then open `https://<your-service>.onrender.com/health`. You should see `"data_mode": "angelone"`, `"broker_live": true`,
-   `"llm_mode": "gemini"` and `"database": "postgres"`.
-
-Manual setup instead of the blueprint: New > Web Service, root directory `backend`,
-build `pip install -r requirements.txt`, start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`,
-health check `/health`, instance type Free, plus the variables above.
-
-**Free-plan notes:** the service sleeps after 15 minutes without traffic and takes about a minute to wake,
-so open the app a minute before you need it. It has 512 MB RAM and a small CPU share; three candidates per
-run fit comfortably. A paused debate survives the sleep because its state lives in Neon.
-
----
-
-## 5. Deploy the frontend to Vercel (free Hobby plan)
-
-1. In Vercel: **Add New > Project**, import the same repo.
-2. Set **Root Directory** to `frontend`. Framework: Next.js (detected).
-3. Add the environment variable `NEXT_PUBLIC_API_URL` = `https://<your-service>.onrender.com` (no trailing slash).
-4. Deploy. Copy the Vercel URL into Render's `FRONTEND_ORIGINS` and redeploy the backend.
-5. Open the app. The first time, it asks you to **create the admin account** (username, password and the
-   `APP_API_KEY` from Render, which proves you own the server). Or set `ADMIN_USERNAME` and `ADMIN_PASSWORD` on Render
-   to create it automatically. Then add other users under **your initial (top right) → Users**.
-
-The Hobby plan is for personal, non-commercial use, which fits a personal trading desk.
-
----
-
-## How it works
-
-| Stage | Where | What happens |
+| Variable | Default | Purpose |
 |---|---|---|
-| Budget filter | `engine/budget.py`, `engine/sizing.py` | Cost per lot (premium × lot size, margin, or share price), loss at the default stop, lots = min(max loss ÷ risk per lot, capital incl. tolerance ÷ cost per lot). Drops illiquid strikes, wide spreads, delta outside 0.25–0.65, expiries too close or far. |
-| Strategy tests | `engine/lab.py`, `backtest.py`, `setups.py`, `context.py`, `option_tests.py` | Six strategies × long/short on 6 years of daily candles (entry next open, ATR stop, 2R target, time stop, costs). Each gets a grade A–D and a verdict: working / weak / not working / too few trades. Plus trend, volatility, gap risk, relative strength, similar past days, implied vs historical move, odds of breakeven and target, time decay, IV vs HV. |
-| Angel One | `market/angelone.py`, `market/broker.py` | SmartAPI login with TOTP, instrument master (lot sizes, expiries), candles, FULL quotes with depth and OI, option Greeks (computed locally when Angel has none), OI build-up, charges and margin APIs, funds, positions, holdings, LIMIT orders and GTT stop-losses. |
-| Spreads | `engine/spreads.py` | Bull call / bear put (debit) and bull put / bear call (credit) for the setup's direction. Legs picked from the implied move and delta; sized on the defined worst case; fixed exits; odds and expected value from the stock's own history to expiry. Credit spreads are preferred when IV ÷ HV ≥ 1.25. |
-| Open interest | `engine/oi.py` | PCR, max pain, call wall, put wall, fresh OI, futures build-up → a bias score the agents must respect. |
-| Risk gate | `agents/risk_gate.py` | Max loss, reward:risk (probability of profit for credit spreads), worst case on a gap, portfolio heat, daily loss lock (journal and live Angel One P&L), losing streak, open positions, no doubling up, days to expiry, opening rush and late-day block. |
-| Orders | `api/orders.py`, `components/OrderTicket.tsx` | Preview (legs, margin, re-run risk gate, entry zone, market hours) → typed confirmation → LIMIT orders (+ GTT stop). Paper mode records paper orders. |
-| Trade manager | `manager.py`, `notify.py` | Every 30 s: stop, target, +1R trail-to-breakeven, time stop, WAIT triggers, daily loss. Alerts in the app and on Telegram; paper trades are closed automatically, real trades only alerted. |
-| Account | `api/account.py`, `engine/portfolio.py`, `app/account` | Funds, day P&L vs lock, portfolio heat, Greeks by underlying, positions, holdings, orders. |
-| News | `news.py`, `api/news.py`, News & events page | Every 30 minutes (06:00-23:00 IST) searches Google News RSS for India, world and your symbols; Gemini (or keyword rules) rates each headline's impact, direction, symbols and any scheduled date. Dated events go into the calendar, recent high/medium headlines go to the agents, and high-impact news touching an open trade raises an alert. Headlines and links only. |
-| Budget edits | `POST /runs/{id}/budget`, `graph.py` (`apply_budget`) | Change capital, max loss, target, stretch or holding period while the debate runs. Applied before the next agent turn (at once when paused); the current proposal is re-sized, and if it no longer fits it ends as "No trade". Finished debates re-run with the new budget. |
-| Logins and users | `auth.py`, `contexts.py`, `api/users.py`, `/login`, `/settings`, `/admin` | Username + password (PBKDF2 hashes, signed 14-day sessions). The admin adds users; nobody can sign up alone. Every user has their own debates, journal, lessons, alerts, Telegram chat and Angel One keys (encrypted with `SECRET_KEY`, checked by a test login before saving). Users without keys get demo data and a paper account. Shared: the events calendar, web news and GIFT Nifty. |
-| GIFT Nifty | `market/giftnifty.py`, tile in the top strip | Level and implied Nifty gap at the open. From a JSON feed you're allowed to use (`GIFT_NIFTY_URL` + `GIFT_NIFTY_FIELD`) or typed in (click the tile). Angel One's API has no NSE IX data. Agents see it before the open; the Betrayer objects to a 0.7%+ gap against the trade. |
-| Assistant | `api/assistant.py`, `components/Assistant.tsx` | Gemini chat with your live app data (account, open trades, last debate, lessons, prices of symbols you mention). Never places orders. |
-| Live prices | `market/live.py` | Polls LTP every 2 s (spreads priced from both legs) for everything being debated. Every agent turn starts with a fresh snapshot, and the screen shows what each agent saw. |
-| Debate | `agents/graph.py`, `brains.py`, `prompts.py` | LangGraph state machine. Decision Maker, then verifier (cited numbers must match the report; sizing and expected value recomputed in code at the live price), Betrayer (lessons auto-added), rebuttal for fatal points, risk gate, Judge. |
-| Pause and ask | `graph.py` (`interrupt`), `agents/whatif.py` | Pause before any turn (and automatically before the verdict). Questions about hold days, risk %, stop %, target R or capital are recalculated before the agents answer. |
-| Gemini fallback | `agents/llm.py` | Up to 4 keys × 2 models. Quota errors rest a key; mid-stream failures clear the lane and retry. |
-| Lessons | `learning/lessons.py`, `tags.py` | Tags every trade (strategy, setup, event before results, days to expiry, IV rich, trend, override…). A tag pattern with ≥4 trades, ≥70% losses and negative R becomes a lesson; strong ones are fatal. |
-| Weekly report | `learning/report.py`, `outcomes.py` | Scores every proposal after its holding period using 15-minute candles, then reports win rate, average R, Judge lift, skip saves, Betrayer accuracy by category, strategy table and calibration. |
+| `AUTOWATCH_ENABLED` | `true` | Daily watch lists and entry alerts (each user switches it on in the app). |
+| `MOMENTUM_ENABLED` | `true` | Premium-spike scanner and 9:20 opening report. |
+| `MOMENTUM_MIN_PCT_5M` / `_15M` | `15` / `25` | Spike thresholds (% premium change in about 5 or 15 minutes). |
+| `NEWS_ENABLED` | `true` | Headline collection and classification. |
+| `WARMUP_ON_START` | `true` | Pre-load instruments and price history after start-up. |
+| `UNIVERSE` | 10 liquid F&O stocks | Default symbols to scan. |
+| `HISTORY_YEARS` | `6` | Backtest history length. |
 
-**Events calendar:** results dates aren't in the free data, so add the ones you care about on the
-Events calendar page. The Betrayer checks them, and lessons learn patterns like "buying calls the day before results".
+Risk-rule variables are listed under [Risk controls](#risk-controls).
 
-**Rules you can change** (environment variables): `DAILY_LOSS_LIMIT_PCT` (3), `MAX_CONSECUTIVE_LOSSES_PER_DAY` (2),
-`MAX_OPEN_POSITIONS` (3), `MIN_REWARD_RISK` (1.8), `OPTION_STOP_PCT` (30), `TARGET_R` (2), `HISTORY_YEARS` (6),
-`MAX_PORTFOLIO_HEAT_PCT` (6), `MAX_WORST_CASE_PCT` (5), `AVOID_FIRST_MINUTES` (15), `NO_NEW_TRADES_AFTER` (15:00),
-`VOLATILITY_SIZING` (true), `HIGH_VOL_SIZE_FACTOR` (0.5), `ENABLE_SPREADS` (true), `CREDIT_SPREAD_IV_HV` (1.25),
-`CREDIT_MIN_POP` (0.60), `MAX_ORDER_VALUE` (200000), `NEWS_ENABLED` (true), `NEWS_REFRESH_MINUTES` (30),
-`NEWS_SYMBOLS_MAX` (12), `UNIVERSE`, `TOP_N`. See `backend/.env.example`.
+---
 
-**Known limits:** NSE holidays are not modelled in day counts; IV percentile appears after about 60 trading days
-of logged IV; spread outcomes are replayed from leg closes (spread highs and lows can't be combined); Angel One's
-option Greeks cover live contracts only (the app computes the rest). Real orders need the static IP registered
-with Angel One and `ORDERS_ENABLED=true`. Nothing here predicts the market: the edge, if any, comes from saying
-no often, sizing small and cutting losses on time.
+## Deployment
+
+### 1. Database: Neon (free)
+1. Create a project at **neon.tech**, choosing the region nearest your backend (for example AWS Singapore).
+2. **Connect** → turn **Connection pooling off** → copy the connection string.
+3. Use it as `DATABASE_URL` on Render. Tables are created and migrated automatically on start-up.
+
+### 2. Backend: Render
+1. **New → Blueprint** and select this repository. `render.yaml` defines the `bench-backend` service, with root directory `backend`.
+2. Set the environment variables from [Configuration](#configuration).
+3. Deploy and open `https://<service>.onrender.com/health`. Check that it reports `"database": "postgres"` and the expected `data_mode`. When the background pre-load has finished, `warm_up.state` shows `done`.
+
+> Render's free plan sleeps after 15 minutes of inactivity, and the first request then takes 30–60 seconds. Either schedule a free uptime ping to `/health` every 10 minutes (for example with cron-job.org), or use a paid instance. A paid instance also needs no wake-up and has more CPU and memory.
+
+### 3. Frontend: Vercel
+1. **Add New → Project**, import the repository and set **Root Directory** to `frontend`.
+2. Add `NEXT_PUBLIC_API_URL=https://<service>.onrender.com`, with no trailing slash.
+3. Deploy, then add the Vercel URL to `FRONTEND_ORIGINS` on Render and redeploy the backend.
+
+### 4. Angel One SmartAPI
+1. At **smartapi.angelone.in**, create an app.
+   - Redirect URL: your Vercel URL.
+   - Static IP: the IP real orders will come from.
+2. Enable TOTP and copy the text secret into `ANGEL_TOTP_SECRET`.
+3. Market data, account details and alerts work from any IP. **Real orders are accepted only from the registered static IP.** Render's free plan has no static IP, so live order placement requires a host that has one. Paper trading works everywhere.
+
+### 5. Telegram
+1. Create a bot with **@BotFather** (`/newbot`). Copy the **entire** token, including the number before the colon, into `TELEGRAM_BOT_TOKEN`.
+2. Each user opens **My settings → Telegram → Connect Telegram** and presses **Start** in the bot. The chat ID is saved automatically and a test message is sent.
+
+---
+
+## Using the application
+
+| Page | What it does |
+|---|---|
+| **Explore** (home) | Auto watch settings and today's watch list; start a debate with your budget. |
+| **Run** | Best contracts for your target; budget filter results; live debate with pause/ask and budget edits; final call with an order line, paper trade or guarded live order. |
+| **Analyze a call** | Full analysis of any single option, including news impact, charts and paper trading. |
+| **Account** | Funds, day P&L against the loss limit, portfolio heat and Greeks, positions, holdings, orders. |
+| **Journal** | Paper and real trades with P&L and R multiple. |
+| **Lessons** | Patterns mined from your losses, which the Betrayer enforces. |
+| **Report** | Weekly performance and how much the agents add. |
+| **News & events** | Classified headlines, the event calendar and live momentum movers. |
+| **My settings** | Angel One keys, Telegram, momentum alerts, real-order permission, time zone, password. |
+
+---
+
+## Risk controls
+
+Risk rules are enforced in code and cannot be overridden by the agents:
+
+| Rule | Variable (default) |
+|---|---|
+| Daily loss lock (journal and live broker P&L) | `DAILY_LOSS_LIMIT_PCT` (3%) |
+| Consecutive-loss stop | `MAX_CONSECUTIVE_LOSSES_PER_DAY` (2) |
+| Maximum open positions | `MAX_OPEN_POSITIONS` (3) |
+| Minimum reward-to-risk | `MIN_REWARD_RISK` (1.8) |
+| Option stop distance | `OPTION_STOP_PCT` (30%) |
+| Profit target as a multiple of risk | `TARGET_R` (2) |
+| Total open risk ("portfolio heat") | `MAX_PORTFOLIO_HEAT_PCT` (6%) |
+| Worst-case gap loss | `MAX_WORST_CASE_PCT` (5%) |
+| No entries in the opening rush or late in the day | `AVOID_FIRST_MINUTES` (15), `NO_NEW_TRADES_AFTER` (15:00) |
+| Smaller positions in high volatility | `VOLATILITY_SIZING` (true), `HIGH_VOL_SIZE_FACTOR` (0.5) |
+| Order value cap, LIMIT orders only, typed confirmation | `MAX_ORDER_VALUE`, `ORDER_CONFIRM_PHRASE` |
+
+---
+
+## Project structure
+
+```
+backend/
+  app/
+    agents/       LangGraph debate: graph, prompts, verifier, risk gate, what-if, LLM pool
+    api/          REST endpoints: runs, analysis, account, orders, news, users, assistant
+    engine/       Quant core: budget filter, backtests, setups, chart patterns, option tests,
+                  spreads, OI, pricing, target odds, news impact, single-call analyzer
+    learning/     Trade tagging, lessons, outcome scoring, weekly report
+    market/       Angel One / Upstox / demo data adapters, broker, live prices, GIFT Nifty
+    autowatch.py  Daily watch lists and entry alerts
+    scanner.py    Momentum scanner and opening report
+    manager.py    Trade manager (stops, targets, trailing, time exits)
+    news.py       Headline collection and classification
+    notify.py     Alerts and Telegram
+  tests/          Pytest suite (demo data, fake broker; no network)
+frontend/
+  app/            Pages: explore, runs, analyze, account, journal, lessons, report,
+                  news & events, settings, admin, login
+  components/     Shell, charts, order ticket, assistant, auto watch, movers
+docs/             Background notes and comparisons
+render.yaml       Render blueprint for the backend
+```
+
+---
+
+## Testing
+
+```bash
+cd backend
+pytest -q
+```
+
+The suite runs fully offline, against demo market data and a fake Angel One client. It covers:
+- budget sizing, backtests and pattern look-ahead safety;
+- probability models;
+- the full debate flow, including pause and resume;
+- broker adapters, order guards and multi-user isolation;
+- news, alerts and Telegram linking;
+- auto watch and the momentum scanner.
+
+Frontend type checking and the production build: `cd frontend && npx tsc --noEmit && npm run build`.
+
+---
+
+## Known limitations
+
+- **Probabilities are estimates** from historical price behaviour. They do not predict news shocks or regime changes.
+- **Live orders** require Angel One's registered static IP and `ORDERS_ENABLED=true`. The free Render tier supports paper trading only.
+- **NSE holidays** are not modelled in day counts. The IV percentile becomes available after about 60 trading days of logged data.
+- **Company results dates** are not in the free data feeds. Add them on the News & events calendar so the agents can account for them.
+- **Free-tier hosting** has a cold-start delay and limited CPU. See [Deployment](#deployment) for mitigations.
+
+---
+
+*Built for disciplined, evidence-based trading. The system is designed to say "no trade" often, size positions conservatively and cut losses on time.*
