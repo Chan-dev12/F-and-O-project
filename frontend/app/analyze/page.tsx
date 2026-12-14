@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, post } from "@/lib/api";
+import { analyze, clearAll, current, getStore, remove, select, subscribe, type Entry } from "@/lib/analyzeStore";
 import { pctRaw, price, rupees, when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
 import PriceChart from "@/components/PriceChart";
@@ -10,6 +11,7 @@ type A = any;
 const signed = (x: number) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${rupees(Math.abs(x))}`;
 const hrs = (h: number) => (h >= 1 ? `${Math.round(h * 10) / 10}h` : `${Math.round(h * 60)} min`);
 
+const STALE_MS = 5 * 60 * 1000;  // older saved results get a "prices may have moved" note
 const EXAMPLES = ["NIFTY 24500 CE", "BANKNIFTY PE", "RELIANCE 1400 CE 30 DEC", "HDFCBANK CALL"];
 
 export default function AnalyzeCall() {
@@ -24,19 +26,47 @@ export default function AnalyzeCall() {
   const [expiry, setExpiry] = useState("");
   const [expiries, setExpiries] = useState<string[]>([]);
   const [capital, setCapital] = useState<number | "">("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-  const [a, setA] = useState<A | null>(null);
+  const [inputErr, setInputErr] = useState("");
+  const fromLink = useRef<string | null>(null);
+
+  // Results live in a store outside this page, so they survive switching tabs (and a reload).
+  const uid = health ? health.user?.id || "anon" : null;
+  const [, rerender] = useState(0);
+  useEffect(() => subscribe(() => rerender((n) => n + 1)), []);
+  const store = uid ? getStore(uid) : null;
+  const entry = uid ? current(uid) : null;
+  const a: A | null = entry?.analysis ?? null;
+  const busy = !!store?.pending;
+  const err = inputErr || store?.error || "";
+  const [freshId, setFreshId] = useState<string | null>(null);  // the result you just ran on this visit
 
   useEffect(() => {
     try {
       const f = JSON.parse(localStorage.getItem("desk.form") || "null");
       if (f?.capital) setCapital(Number(f.capital));
-      const fromLink = new URLSearchParams(window.location.search).get("q");
+      fromLink.current = new URLSearchParams(window.location.search).get("q");
       const last = localStorage.getItem("desk.analyze.q");
-      if (fromLink) { setQ(fromLink); setAutoRun(fromLink); } else if (last) setQ(last);
+      if (fromLink.current) { setQ(fromLink.current); setAutoRun(fromLink.current); } else if (last) setQ(last);
     } catch {}
   }, []);
+
+  // Coming back to the tab: put the form back the way it was for the result on screen.
+  useEffect(() => {
+    if (!uid || fromLink.current) return;
+    const s = getStore(uid);
+    const e = current(uid);
+    if (s.pending) { setQ(s.pending.q); setExpiry(s.pending.expiry); }
+    else if (e) { setQ(e.q); setExpiry(e.expiry); if (e.capital) setCapital(e.capital); }
+  }, [uid]);
+
+  function open(e: Entry) {
+    if (!uid) return;
+    select(uid, e.id);
+    setQ(e.q); setExpiry(e.expiry);
+    if (e.capital) setCapital(e.capital);
+    setFreshId(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   const sym = q.trim().split(/\s+/)[0]?.toUpperCase() || "";
   useEffect(() => {
@@ -74,24 +104,19 @@ export default function AnalyzeCall() {
     else if (e.key === "Escape") setSugOpen(false);
   }
 
-  async function run(e?: React.FormEvent, text?: string) {
+  async function run(e?: React.FormEvent, text?: string, exp?: string) {
     e?.preventDefault();
     const query = (text ?? q).trim();
-    if (!query) return setErr("Type an option, for example NIFTY 24500 CE.");
-    setBusy(true); setErr(""); setA(null);
+    if (!query) return setInputErr("Type an option, for example NIFTY 24500 CE.");
+    if (!uid || busy) return;
+    setInputErr("");
+    fromLink.current = null;
     try { localStorage.setItem("desk.analyze.q", query); } catch {}
-    try {
-      setSugOpen(false);
-      const res = await post<A>("/analyze/call", { q: query, expiry: expiry || undefined, capital: capital || undefined });
-      setA({ ...res, brief_loading: !!res.brief_available });
-      if (res.brief_available) {
-        // numbers first; Gemini's written brief follows a few seconds later
-        post<{ summary: string }>("/analyze/brief", { analysis: res })
-          .then((b) => setA((cur: A) => (cur && cur.as_of === res.as_of ? { ...cur, summary: b.summary || cur.summary, summary_by: b.summary ? "gemini" : cur.summary_by, brief_loading: false } : cur)))
-          .catch(() => setA((cur: A) => (cur && cur.as_of === res.as_of ? { ...cur, brief_loading: false } : cur)));
-      }
-    } catch (e2: any) { setErr(e2.message); }
-    setBusy(false);
+    setSugOpen(false);
+    const ex = exp ?? expiry;
+    if (text !== undefined) { setQ(query); setExpiry(ex); }
+    await analyze(uid, query, ex, capital);
+    setFreshId(current(uid)?.id ?? null);
   }
 
   return (
@@ -144,12 +169,44 @@ export default function AnalyzeCall() {
           </div>
           <button className="btn primary" disabled={busy} style={{ alignSelf: "end", marginBottom: 14 }}>{busy ? "Analyzing…" : "Analyze"}</button>
         </div>
-        <div className="small">Try: {EXAMPLES.map((x) => <button key={x} type="button" className="btn ghost small" onClick={() => { setQ(x); setExpiry(""); run(undefined, x); }}>{x}</button>)}</div>
+        <div className="small">Try: {EXAMPLES.map((x) => <button key={x} type="button" className="btn ghost small" onClick={() => run(undefined, x, "")}>{x}</button>)}</div>
         {err && <p className="down" role="alert">{err}</p>}
         {busy && <p className="small">Reading the chart, the option chain and the news (usually a few seconds; the very first search after the server wakes up can take up to a minute).</p>}
       </form>
 
-      {a && <Result a={a} />}
+      {a && entry && entry.id !== freshId && Date.now() - Date.parse(entry.at) > STALE_MS && (
+        <div className="panel warn-strip saved-strip">
+          <span>Saved analysis from {when(entry.at)}. Prices may have moved since.</span>
+          <button type="button" className="btn small" disabled={busy} onClick={() => run(undefined, entry.q, entry.expiry)}>Re-run with live prices</button>
+        </div>
+      )}
+      {a && entry && <Result key={entry.id} a={a} />}
+
+      {uid && store && store.history.length > 0 && (
+        <section className="panel recent-analyses">
+          <div className="panel-title">
+            <h2>Recent</h2>
+            <button type="button" className="btn ghost small" onClick={() => clearAll(uid)}>Clear all</button>
+          </div>
+          <ul className="plain">
+            {store.history.map((e) => {
+              const v = e.analysis?.verdict;
+              const tone = v === "Favourable" ? "working" : v === "Against" ? "not-working" : "weak";
+              return (
+                <li key={e.id} className={e.id === store.currentId ? "on" : ""}>
+                  <button type="button" className="btn ghost small recent-open" onClick={() => open(e)} aria-current={e.id === store.currentId ? "true" : undefined}>
+                    <b className="num">{e.analysis?.contract?.trading_symbol || e.q}</b>
+                    {v && <span className={`chip ${tone}`}>{v}</span>}
+                    <span className="small muted">{when(e.at)}</span>
+                  </button>
+                  <button type="button" className="btn ghost small" aria-label={`Remove ${e.q}`} onClick={() => remove(uid, e.id)}>×</button>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="small">Kept in this browser so you can switch tabs and come back. Re-run before trading: prices move.</p>
+        </section>
+      )}
     </>
   );
 }
