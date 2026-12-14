@@ -454,6 +454,11 @@ h3 { font-size: 15.5px; line-height: 1.35; }
 .analyze-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 12px; }
 @media (max-width: 720px) { .analyze-row { grid-template-columns: 1fr 1fr; } }
 .warn-strip { margin-bottom: 12px; border-color: var(--amber); background: var(--amber-soft); font-weight: 600; }
+.saved-strip { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.recent-analyses ul.plain { gap: 4px; }
+.recent-analyses li { display: flex; align-items: center; gap: 4px; border-radius: 8px; }
+.recent-analyses li.on { background: var(--card-2); }
+.recent-analyses .recent-open { flex: 1; display: flex; align-items: center; gap: 10px; text-align: left; flex-wrap: wrap; }
 .analyst { margin: 12px 0; line-height: 1.55; white-space: pre-wrap; }
 .call-card.verdict-skip { border-color: var(--loss); }
 .call-card.verdict-wait { border-color: var(--amber); }
