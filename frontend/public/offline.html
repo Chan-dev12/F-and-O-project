@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#13233b" />
+  <title>The Bench: offline</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #13233b; color: #fff;
+           font: 16px/1.55 "IBM Plex Sans", system-ui, sans-serif; padding: 24px; box-sizing: border-box; }
+    main { max-width: 380px; }
+    img { width: 56px; height: 56px; border-radius: 12px; }
+    h1 { font-size: 24px; margin: 16px 0 8px; }
+    p { color: rgba(255,255,255,.75); margin: 0 0 20px; }
+    button { background: #e39a14; color: #13233b; border: 0; border-radius: 7px; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="/icon-192.png" alt="" />
+    <h1>You're offline</h1>
+    <p>Prices, debates and alerts need a connection. Check your internet, then try again.</p>
+    <button onclick="location.reload()">Try again</button>
+  </main>
+</body>
+</html>

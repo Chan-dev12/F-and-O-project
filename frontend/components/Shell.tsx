@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { ChartModal } from "@/components/PriceChart";
+import { useInstall, useServiceWorker } from "@/components/InstallApp";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, api, getToken, logout, openStream, post } from "@/lib/api";
@@ -49,6 +50,19 @@ const NAV = [
   { href: "/calendar", label: "News & events" },
 ];
 
+// bottom tab bar on phones (the installed web app); Lessons and Report live in the account menu there
+const TABS = [
+  { href: "/", label: "Explore", d: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" },
+  { href: "/analyze", label: "Analyze", d: "M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm5 11.5L20 20" },
+  { href: "/journal", label: "Journal", d: "M6 3h11a1 1 0 0 1 1 1v17l-3.5-2-3.5 2-3.5-2L4 21V5a2 2 0 0 1 2-2zm2 5h7M8 12h7" },
+  { href: "/calendar", label: "News", d: "M4 5h16v14H4zM4 9h16M8 3v4M16 3v4M8 13h3" },
+  { href: "/account", label: "Account", d: "M3 7h18v12H3zM3 11h18M16 15h2" },
+];
+
+function isCurrent(path: string, href: string) {
+  return href === "/" ? path === "/" || path.startsWith("/runs") : path.startsWith(href);
+}
+
 export function marketOpen(): boolean {
   const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })
     .formatToParts(new Date());
@@ -59,11 +73,13 @@ export function marketOpen(): boolean {
 
 export default function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
+  useServiceWorker();
   if (path.startsWith("/login")) return <>{children}</>;
   return <Desk path={path}>{children}</Desk>;
 }
 
 function Desk({ children, path }: { children: React.ReactNode; path: string }) {
+  const app = useInstall();
   const router = useRouter();
   const [health, setHealth] = useState<Health | null>(null);
   const [healthErr, setHealthErr] = useState("");
@@ -154,11 +170,11 @@ function Desk({ children, path }: { children: React.ReactNode; path: string }) {
               ))}
             </nav>
             <div className="top-actions">
-              <span className={`pill ${open ? "ok" : ""}`} title="NSE cash and F&O session, 9:15 to 15:30 IST">
+              <span className={`pill session ${open ? "ok" : ""}`} title="NSE cash and F&O session, 9:15 to 15:30 IST">
                 <span className={`dot ${open ? "" : "off"}`} />{open ? "Market open" : "Market closed"}
               </span>
               {health && (
-                <span className={`pill ${health.broker_live ? "ok" : "warn"}`} title={health.broker_live ? "Angel One account connected" : "Paper account"}>
+                <span className={`pill source ${health.broker_live ? "ok" : "warn"}`} title={health.broker_live ? "Angel One account connected" : "Paper account"}>
                   {health.broker_live ? "Angel One" : live ? "Live data, paper account" : "Demo"}
                 </span>
               )}
@@ -166,11 +182,11 @@ function Desk({ children, path }: { children: React.ReactNode; path: string }) {
               <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}>
                 {theme === "dark" ? <Sun /> : <Moon />}
               </button>
-              {health?.user && <UserMenu me={health.user} />}
+              {health?.user && <UserMenu me={health.user} app={app} />}
             </div>
           </div>
         </header>
-        <div className="indices" aria-label="Live prices">
+        <div className="tape" aria-label="Live prices"><div className="indices">
           {healthErr && <span className="muted">{healthErr}</span>}
           {health && <GiftTile />}
           {!healthErr && tapeItems.length === 0 && <span className="muted">Connecting to live prices…</span>}
@@ -190,11 +206,20 @@ function Desk({ children, path }: { children: React.ReactNode; path: string }) {
               </button>
             );
           })}
-        </div>
+        </div></div>
         {health?.data_mode === "demo" && (
           <div className="demo-flag">Demo data: prices, option chains and lot sizes are synthetic. Add your Angel One keys under <Link href="/settings">My settings</Link> to use your own account.</div>
         )}
         <main className="page">{children}</main>
+        <nav className="tabbar" aria-label="Main">
+          {TABS.map((t) => (
+            <Link key={t.href} href={t.href} aria-current={isCurrent(path, t.href) ? "page" : undefined}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+                   strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={t.d} /></svg>
+              <span>{t.label}</span>
+            </Link>
+          ))}
+        </nav>
       </div>
       {health && <Assistant />}
       {chartFor && (
@@ -277,7 +302,7 @@ function GiftTile() {
   );
 }
 
-function UserMenu({ me }: { me: Me }) {
+function UserMenu({ me, app }: { me: Me; app: { canInstall: boolean; install: () => void } }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -296,6 +321,11 @@ function UserMenu({ me }: { me: Me }) {
           <div className="menu-head"><b>{me.username}</b><span>{me.is_admin ? "Admin" : "Member"} · {me.broker_live ? "Angel One connected" : "paper account"}</span></div>
           <Link href="/settings" role="menuitem" onClick={() => setOpen(false)}><Gear size={16} /> My settings</Link>
           {me.is_admin && <Link href="/admin" role="menuitem" onClick={() => setOpen(false)}>👥 Users</Link>}
+          {app.canInstall && (
+            <button type="button" role="menuitem" className="menu-item" onClick={() => { setOpen(false); app.install(); }}>Install app</button>
+          )}
+          <Link href="/lessons" role="menuitem" className="menu-mobile" onClick={() => setOpen(false)}>Lessons</Link>
+          <Link href="/report" role="menuitem" className="menu-mobile" onClick={() => setOpen(false)}>Weekly report</Link>
           <button type="button" role="menuitem" onClick={() => logout()}>↩ Log out</button>
         </div>
       )}

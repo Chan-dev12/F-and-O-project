@@ -168,7 +168,7 @@ function Result({ a }: { a: A }) {
           <span className={`chip ${cls === "take" ? "working" : cls === "wait" ? "weak" : "bad"}`}>{a.verdict} · score {a.score > 0 ? "+" : ""}{a.score}</span>
         </div>
         <ul className="calls">
-          <li className={`call ${cls === "take" ? "take" : "wait"}`}>
+          <li className={`call ${cls === "take" ? "take" : cls === "skip" ? "skip" : "wait"}`}>
             <span className="tag">{a.verdict === "Against" ? "AVOID" : "BUY"}</span>
             <div>
               <b>BUY 1 lot ({b.lot_size} qty) {a.contract.trading_symbol} at ₹{price(p.entry_low)} – ₹{price(p.entry_high)} (LIMIT)</b>
