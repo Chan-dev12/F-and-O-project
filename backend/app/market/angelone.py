@@ -33,7 +33,7 @@ import pandas as pd
 
 from ..config import Settings
 from ..engine.pricing import bs_greeks, implied_vol
-from .base import IST, ChainSnapshot, Contract, OptionQuote, now_ist, today_ist
+from .base import market_open, IST, ChainSnapshot, Contract, OptionQuote, now_ist, today_ist
 from .broker import BrokerHolding, BrokerPosition, Funds, OrderLeg, OrderResult
 
 log = logging.getLogger(__name__)
@@ -100,6 +100,13 @@ class _HistoryLimiter:
 _HISTORY = _HistoryLimiter()
 _RATE_LIMIT_HINTS = ("couldn't parse the json", "access rate", "too many requests", "exceeding", "rate limit")
 _CANDLES: dict[tuple, pd.DataFrame] = {}
+_QUOTES: dict[str, tuple] = {}  # instrument key -> (monotonic time, mode, row); shared by all users
+_GREEKS: dict[tuple, tuple] = {}
+_BUILDUP: dict[str, tuple] = {}  # (symbol, expiry) -> (time, greeks); shared by all users
+_FULL_TTL = 8.0   # seconds a full quote (depth, OI) is reused while the market is open
+_LTP_TTL = 2.0
+# Angel One's published per-second limits (with a little headroom); other endpoints use ANGEL_REQUESTS_PER_SECOND
+_METHOD_RPS = {"getMarketData": 8.0, "ltpData": 8.0, "optionGreek": 1.0, "oIBuildup": 1.0, "getCandleData": 2.5}
 
 
 def _parse_master(path: str) -> dict:
@@ -168,6 +175,8 @@ class AngelOneClient:
         self._lock = threading.RLock()
         self._last_call = 0.0
         self._min_gap = 1.0 / max(settings.angel_requests_per_second, 0.5)
+        self._gap_lock = threading.Lock()
+        self._last_by_method: dict[str, float] = {}
         self._master_day: date | None = None
         self._contracts: dict[str, list[Contract]] = {}
         self._fno_names: set[str] = set()
@@ -201,11 +210,16 @@ class AngelOneClient:
             return self._api
 
     def _call(self, method: str, *args, retry: bool = True):
+        # Each endpoint has its own Angel One limit, so quotes (10/s) are no longer held back to the slowest
+        # endpoint's pace. The wait happens per method, outside the login lock.
+        gap_needed = 1.0 / _METHOD_RPS.get(method, max(self.s.angel_requests_per_second, 0.5))
+        with self._gap_lock:
+            last = self._last_by_method.get(method, 0.0)
+            wait = gap_needed - (time.monotonic() - last)
+            self._last_by_method[method] = time.monotonic() + max(wait, 0.0)
+        if wait > 0:
+            time.sleep(wait)
         with self._lock:
-            gap = time.monotonic() - self._last_call
-            if gap < self._min_gap:
-                time.sleep(self._min_gap - gap)
-            self._last_call = time.monotonic()
             api = self._sdk()
         try:
             res = getattr(api, method)(*args)
@@ -279,6 +293,29 @@ class AngelOneClient:
 
     # --------------------------------------------------------------- quotes
     def quotes(self, keys: list[str], mode: str = "FULL") -> dict[str, dict]:
+        """Quotes, served from a short shared cache when fresh (debates, Analyze, the scanner and auto watch all ask
+        for the same option chains). FULL rows also answer LTP requests."""
+        out: dict[str, dict] = {}
+        now = time.monotonic()
+        ttl = (_FULL_TTL if mode == "FULL" else _LTP_TTL) * (1 if market_open() else 30)
+        need: list[str] = []
+        for k in dict.fromkeys(keys):
+            hit = _QUOTES.get(k)
+            if hit and now - hit[0] < ttl and (mode != "FULL" or hit[1] == "FULL"):
+                out[k] = hit[2]
+            else:
+                need.append(k)
+        if need:
+            fresh = self._fetch_quotes(need, mode)
+            t = time.monotonic()
+            for k, row in fresh.items():
+                _QUOTES[k] = (t, mode, row)
+            out.update(fresh)
+            if len(_QUOTES) > 20000:
+                _QUOTES.clear()
+        return out
+
+    def _fetch_quotes(self, keys: list[str], mode: str) -> dict[str, dict]:
         out: dict[str, dict] = {}
         by_exch: dict[str, list[str]] = {}
         for k in dict.fromkeys(keys):
@@ -357,8 +394,8 @@ class AngelOneClient:
     # --------------------------------------------------------- option chain
     def _greeks(self, symbol: str, expiry: date) -> dict[tuple, dict]:
         cache_key = (symbol, expiry)
-        hit = self._greeks_cache.get(cache_key)
-        if hit and time.monotonic() - hit[0] < 60:
+        hit = _GREEKS.get(cache_key)
+        if hit and time.monotonic() - hit[0] < (120 if market_open() else 1800):
             return hit[1]
         out: dict[tuple, dict] = {}
         try:
@@ -367,7 +404,7 @@ class AngelOneClient:
                 out[(round(_f(g.get("strikePrice")), 2), g.get("optionType"))] = g
         except AngelError as exc:  # weekly expiries and closed markets often return "No Data"
             log.info("optionGreek unavailable for %s %s: %s", symbol, expiry, exc)
-        self._greeks_cache[cache_key] = (time.monotonic(), out)
+        _GREEKS[cache_key] = (time.monotonic(), out)
         return out
 
     def option_chain(self, symbol: str, underlying_key: str, expiry: date, strikes_each_side: int = 15) -> ChainSnapshot:
@@ -409,7 +446,17 @@ class AngelOneClient:
 
     # ------------------------------------------------------ market breadth
     def oi_buildup(self) -> dict[str, str]:
-        """Near-month futures OI build-up label per underlying (Long/Short build-up, covering, unwinding)."""
+        """Near-month futures OI build-up label per underlying (Long/Short build-up, covering, unwinding).
+        Shared for 5 minutes: it is market-wide and takes four calls."""
+        hit = _BUILDUP.get("v")
+        if hit and time.monotonic() - hit[0] < 300:
+            return dict(hit[1])
+        labels = self._oi_buildup()
+        if labels:
+            _BUILDUP["v"] = (time.monotonic(), labels)
+        return labels
+
+    def _oi_buildup(self) -> dict[str, str]:
         labels: dict[str, str] = {}
         for datatype in ("Long Built Up", "Short Built Up", "Short Covering", "Long Unwinding"):
             try:

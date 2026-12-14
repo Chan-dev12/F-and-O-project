@@ -85,8 +85,8 @@ export default function Desk() {
         <div>
           <h1>Find a trade that fits your money</h1>
           <p className="lede">
-            Enter what you have and how much you can lose. The filter keeps only trades that fit, every strategy is tested,
-            then the Decision Maker argues for a trade, the Betrayer argues against it, and the Judge decides.
+            Enter your capital, how much you can lose and your target. You get the contracts most likely to reach that
+            target, and three agents argue over the best one before the Judge decides.
           </p>
         </div>
       </div>

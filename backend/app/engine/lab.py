@@ -8,6 +8,9 @@ check every number an agent cites.
 
 from __future__ import annotations
 
+import copy
+from collections import OrderedDict
+
 from collections.abc import Callable
 from datetime import date
 
@@ -53,9 +56,32 @@ def backtest_all(df: pd.DataFrame, hold: int, emit: Emit | None = None, symbol: 
     return rows
 
 
+_LAB_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
 def analyze_underlying(symbol: str, df: pd.DataFrame, index_df: pd.DataFrame | None, hold: int,
                        emit: Emit | None = None, iv_history: list[float] | None = None,
                        atm_iv: float | None = None) -> dict:
+    """Runs every test for one symbol. Results are reused while the inputs are unchanged (same daily candles,
+    holding period and option IV), because the backtests are the slowest part of a debate on a small server."""
+    def tag(d):
+        return None if d is None or not len(d) else (len(d), str(d["ts"].iloc[-1]), float(d["close"].iloc[-1]))
+
+    key = (symbol, tag(df), tag(index_df), hold, round(atm_iv or 0, 1), len(iv_history or []))
+    hit = _LAB_CACHE.get(key)
+    if hit is not None:
+        _LAB_CACHE.move_to_end(key)
+        return copy.deepcopy(hit)
+    rep = _analyze_underlying(symbol, df, index_df, hold, emit, iv_history, atm_iv)
+    _LAB_CACHE[key] = copy.deepcopy(rep)
+    while len(_LAB_CACHE) > 96:
+        _LAB_CACHE.popitem(last=False)
+    return rep
+
+
+def _analyze_underlying(symbol: str, df: pd.DataFrame, index_df: pd.DataFrame | None, hold: int,
+                        emit: Emit | None = None, iv_history: list[float] | None = None,
+                        atm_iv: float | None = None) -> dict:
     setups = backtest_all(df, hold, emit, symbol)
     context = {
         "trend": ctx.trend_regime(df),

@@ -44,6 +44,7 @@ class Settings(BaseSettings):
         "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
     )
     angel_requests_per_second: float = 3.0
+    prepare_workers: int = 4  # symbols loaded side by side when a debate starts
 
     # --- Real orders (OFF by default) ---------------------------------------
     # Orders are only sent after you preview them and type the confirm phrase. Angel One accepts

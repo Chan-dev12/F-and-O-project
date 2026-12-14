@@ -211,18 +211,35 @@ def build_graph(svc: Services, checkpointer):
         emit({"type": "stage", "stage": "filter", "status": "start", "detail": "Checking capital, risk and lot sizes"})
         built, funnel = [], {"symbols": len(symbols), "examined": 0, "fitting": 0, "with_signal": 0, "debated": 0}
         prepared, misses = [], []
+        keys = {}
         for sym in symbols:
             cons = contracts.get(sym) or []
-            if not cons:
+            if cons:
+                keys[sym] = next((c.underlying_key for c in cons if c.instrument_type != "EQ"), cons[0].underlying_key)
+        try:  # one call for every spot price; the option chains below reuse it
+            C.md.ltp(list(keys.values()))
+        except Exception as exc:
+            log.info("spot prefetch failed: %s", exc)
+
+        def load(sym: str):
+            key = keys[sym]
+            candles = svc.candles(C, run_id, sym, key)
+            if len(candles) < 260:
+                raise ValueError(f"only {len(candles)} daily candles")
+            return key, candles, run_budget_filter(C.md, sym, contracts[sym], fi, s, today, candles)
+
+        # load symbols side by side (each Angel One endpoint keeps its own rate limit), report them in order
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=max(1, min(s.prepare_workers, len(keys) or 1))) as pool:
+            futures = {sym: pool.submit(load, sym) for sym in symbols if sym in keys}
+        for sym in symbols:
+            if sym not in futures:
                 emit({"type": "budget", "symbol": sym, "summary": {"symbol": sym, "examined": 0, "fits": 0,
                                                                    "rejects": {"symbol not found": 1}}})
                 continue
-            key = next((c.underlying_key for c in cons if c.instrument_type != "EQ"), cons[0].underlying_key)
             try:
-                candles = svc.candles(C, run_id, sym, key)
-                if len(candles) < 260:
-                    raise ValueError(f"only {len(candles)} daily candles")
-                br = run_budget_filter(C.md, sym, cons, fi, s, today, candles)
+                key, candles, br = futures[sym].result()
             except Exception as exc:
                 emit({"type": "budget", "symbol": sym, "summary": {"symbol": sym, "examined": 0, "fits": 0,
                                                                    "rejects": {f"data error: {exc}"[:80]: 1}}})

@@ -154,7 +154,9 @@ def test_option_chain_uses_angel_greeks_and_fallback(client):
 
 
 def test_relogin_on_expired_token(client):
+    import app.market.angelone as A
     client.ltp(["NSE|2885"])
+    A._QUOTES.clear()  # force a real call (quotes are cached for a few seconds)
     client._fake["sdk"].fail_once = "getMarketData"
     first = client._fake["sdk"]
     assert client.ltp(["NSE|2885"])["NSE|2885"] == 1400.0
@@ -223,3 +225,16 @@ def test_candles_give_up_after_retries(client, monkeypatch):
     A._CANDLES.clear()
     with pytest.raises(AngelError):
         client.daily_candles("NSE|1594", 1, symbol="INFY")
+
+
+def test_quotes_are_cached_briefly(client):
+    import app.market.angelone as A
+    A._QUOTES.clear()
+    calls = []
+    sdk = client._sdk()
+    real = sdk.getMarketData
+    sdk.getMarketData = lambda *a: calls.append(a) or real(*a)
+    client.quotes(["NSE|2885"], mode="FULL")
+    client.quotes(["NSE|2885"], mode="FULL")
+    client.ltp(["NSE|2885"])  # answered from the FULL row
+    assert len(calls) == 1
