@@ -34,7 +34,7 @@ export default function TradeDialog({ mode, r, live, onClose }: { mode: "paper" 
       <form className="dialog" onClick={(e) => e.stopPropagation()} onSubmit={save}>
         <h2 id="trade-title">Record {mode} trade</h2>
         <p className="small">{r.contract}. This only logs the trade in your journal; no order is placed.</p>
-        {r.decision !== "TAKE" && (
+        {r.decision && r.decision !== "TAKE" && r.decision !== "PICK" && (
           <p className="error-text">The Judge said {r.decision}. Recording it marks this as an override, and lessons will track how overrides go.</p>
         )}
         <div className="row">

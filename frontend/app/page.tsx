@@ -8,6 +8,7 @@ import { rupees, strategyLabel, when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
 import BudgetFields, { budgetError } from "@/components/BudgetFields";
 import AutoWatch from "@/components/AutoWatch";
+import CapitalPicks from "@/components/CapitalPicks";
 
 type Meta = {
   universe: string[];
@@ -90,6 +91,8 @@ export default function Desk() {
           </p>
         </div>
       </div>
+
+      <CapitalPicks form={form} />
 
       <AutoWatch />
 

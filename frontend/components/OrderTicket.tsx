@@ -5,7 +5,7 @@ import { post } from "@/lib/api";
 import { price, rupees, strategyLabel } from "@/lib/format";
 
 /** Preview -> type the confirm phrase -> place. Nothing is sent before the phrase is typed. */
-export default function OrderTicket({ decisionId, onClose }: { decisionId: string; onClose: () => void }) {
+export default function OrderTicket({ decisionId, pickId, onClose }: { decisionId?: string; pickId?: string; onClose: () => void }) {
   const [pv, setPv] = useState<any>(null);
   const [lots, setLots] = useState<string>("");
   const [confirm, setConfirm] = useState("");
@@ -18,7 +18,7 @@ export default function OrderTicket({ decisionId, onClose }: { decisionId: strin
     setErr("");
     setBusy(true);
     try {
-      const p = await post<any>("/orders/preview", { decision_id: decisionId, ...(l ? { lots: l } : {}) });
+      const p = await post<any>("/orders/preview", { ...(pickId ? { pick_id: pickId } : { decision_id: decisionId }), ...(l ? { lots: l } : {}) });
       setPv(p);
       setLots(String(p.lots));
       setLeft(p.expires_in);
@@ -27,7 +27,7 @@ export default function OrderTicket({ decisionId, onClose }: { decisionId: strin
     }
     setBusy(false);
   }
-  useEffect(() => { preview(); }, [decisionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { preview(); }, [decisionId, pickId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!pv || done) return;
     const t = setInterval(() => setLeft((x) => Math.max(x - 1, 0)), 1000);

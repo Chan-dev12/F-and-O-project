@@ -17,6 +17,7 @@ from .api.orders import router as orders_router
 from .api.routes import router
 from .api.users import router as users_router
 from .api.analyze import router as analyze_router
+from .api.picks import router as picks_router
 from .config import get_settings
 from .db import init_db, session_scope
 from .models import Run
@@ -64,6 +65,7 @@ app.include_router(assistant_router)
 app.include_router(news_router)
 app.include_router(users_router)
 app.include_router(analyze_router)
+app.include_router(picks_router)
 
 
 @app.get("/")
