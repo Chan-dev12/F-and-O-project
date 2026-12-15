@@ -54,3 +54,24 @@ def test_json_tail_filter_hides_json():
 def test_gemini_keys_dedupe_and_cap():
     s = Settings(gemini_api_keys="a,b,a", gemini_api_key_1="c", gemini_api_key_2="d", gemini_api_key_3="e")
     assert s.gemini_keys == ["a", "b", "c", "d"]
+
+
+def test_pattern_report_is_plain_python():
+    """A recent double top/bottom used to leave a numpy neckline in the report, which the debate's checkpoint
+    cannot store ("Type is not msgpack serializable: numpy.float64")."""
+    import numpy as np
+    import pandas as pd
+
+    from app.engine.patterns import _detect, describe
+
+    rng = np.random.default_rng(3)
+    close = 100 + np.cumsum(rng.normal(0, 1.2, 600))
+    df = pd.DataFrame({"ts": pd.bdate_range("2024-01-01", periods=600), "open": close, "high": close + 1.0,
+                       "low": close - 1.0, "close": close, "volume": 1e5})
+    _, _, events = _detect(df)
+    assert events, "the synthetic chart should contain at least one classic pattern"
+    for e in events:
+        assert type(e["neckline"]) is float
+    last = max(e["i"] for e in events)
+    out = describe(df.iloc[: last + 1].reset_index(drop=True), hold=3)
+    assert "neckline" in out and type(out["neckline"]) is float

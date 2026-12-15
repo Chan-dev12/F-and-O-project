@@ -539,6 +539,23 @@ class AngelOneClient:
     def order_book(self) -> list[dict]:
         return list((self._call("orderBook") or {}).get("data") or [])
 
+    def cancel_order(self, order_id: str) -> bool:
+        try:
+            self._call("cancelOrder", order_id, "NORMAL", retry=False)
+            return True
+        except AngelError as exc:
+            log.warning("cancel order %s failed: %s", order_id, exc)
+            return False
+
+    def cancel_gtt(self, gtt_id: str, instrument_key: str) -> bool:
+        exch, token = split_key(instrument_key)
+        try:
+            self._call("gttCancelRule", {"id": str(gtt_id), "symboltoken": token, "exchange": exch}, retry=False)
+            return True
+        except AngelError as exc:
+            log.warning("cancel GTT %s failed: %s", gtt_id, exc)
+            return False
+
     # ---------------------------------------------------------------- orders
     def place_legs(self, legs: list[OrderLeg]) -> OrderResult:
         """Places each leg as a LIMIT order (bought legs first so spreads get the hedge benefit)."""
