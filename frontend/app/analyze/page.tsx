@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, post } from "@/lib/api";
+import ChanceBadge from "@/components/ChanceBadge";
 import { analyze, clearAll, current, getStore, remove, select, subscribe, type Entry } from "@/lib/analyzeStore";
 import { pctRaw, price, rupees, when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
@@ -221,8 +222,11 @@ function Result({ a }: { a: A }) {
 
       <section className={`panel call-card verdict-${cls}`}>
         <div className="panel-title">
-          <h2>{a.contract.trading_symbol}</h2>
-          <span className={`chip ${cls === "take" ? "working" : cls === "wait" ? "weak" : "bad"}`}>{a.verdict} · score {a.score > 0 ? "+" : ""}{a.score}</span>
+          <div>
+            <h2>{a.contract.trading_symbol}</h2>
+            <span className={`chip ${cls === "take" ? "working" : cls === "wait" ? "weak" : "bad"}`}>{a.verdict} · score {a.score > 0 ? "+" : ""}{a.score}</span>
+          </div>
+          <ChanceBadge p={p.prob_target1} stop={p.prob_stop} label={`hits target 1 in ${p.hours}h`} size="lg" />
         </div>
         <ul className="calls">
           <li className={`call ${cls === "take" ? "take" : cls === "skip" ? "skip" : "wait"}`}>

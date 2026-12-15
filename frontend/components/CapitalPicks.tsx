@@ -7,6 +7,7 @@ import { pct, price, rupees, when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
 import TradeDialog from "@/components/TradeDialog";
 import OrderTicket from "@/components/OrderTicket";
+import ChanceBadge from "@/components/ChanceBadge";
 
 type Pick = {
   id: string; symbol: string; instrument_key: string; label: string; kind: "CE" | "PE" | "EQ"; strategy: string;
@@ -119,8 +120,8 @@ export default function CapitalPicks({ form, onError }: { form: any; onError?: (
                 </span>
                 <span className="pick-fig"><span>Target</span><b className="num up">{price(p.target)}</b><span className="num up">+{rupees(p.reward)}</span></span>
                 <span className="pick-fig"><span>Stop</span><b className="num down">{price(p.stop)}</b><span className="num down">−{rupees(p.max_loss)}</span></span>
-                <span className="pick-fig"><span>Hits target</span><b className="num">{pct(p.p_target)}</b><span>stop {pct(p.p_stop)}</span></span>
                 <span className="pick-fig"><span>Avg after charges</span><b className="num up">+{rupees(p.expected)}</b><span>exit by {dayLabel(p.exit_by)}</span></span>
+                <ChanceBadge p={p.p_target} stop={p.p_stop} />
                 <span className="btn small pick-go">Trade…</span>
               </button>
             </li>
@@ -197,7 +198,10 @@ function TradeChooser({ p, old, onClose }: { p: Pick; old: boolean; onClose: () 
   return (
     <div className="dialog-back" role="dialog" aria-modal="true" aria-labelledby="choose-title" onClick={onClose}>
       <div className="dialog chooser" onClick={(e) => e.stopPropagation()}>
-        <h2 id="choose-title">{p.label}</h2>
+        <div className="chooser-head">
+          <h2 id="choose-title">{p.label}</h2>
+          <ChanceBadge p={p.p_target} stop={p.p_stop} />
+        </div>
         <p className="small">
           Buy {p.qty} qty at {price(p.entry)} (cost {rupees(p.cost)}). Target {price(p.target)} (+{rupees(p.reward)}), stop {price(p.stop)} (−{rupees(p.max_loss)}),
           exit by {dayLabel(p.exit_by)}. {pct(p.p_target)} chance of the target first; average after charges +{rupees(p.expected)}.

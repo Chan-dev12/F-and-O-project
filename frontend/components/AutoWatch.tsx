@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, post } from "@/lib/api";
 import { price, rupees } from "@/lib/format";
 import { ChartModal } from "@/components/PriceChart";
+import ChanceBadge from "@/components/ChanceBadge";
 
 type Settings = { on: boolean; capital: number; risk_pct: number; target_r: number; hold_days: number; max_ideas: number;
   min_chance: number; symbols: string; index_options: boolean; stock_options: boolean };
@@ -81,7 +82,7 @@ export default function AutoWatch() {
                     <td className="r num"><b>{price(i.entry)}–{price(i.entry_high)}</b></td>
                     <td className="r num up">{price(i.target)}<span className="small" style={{ display: "block" }}>+{rupees((i.target - i.entry) * i.lot_size * i.lots)}</span></td>
                     <td className="r num down">{price(i.stop)}<span className="small" style={{ display: "block" }}>−{rupees((i.entry - i.stop) * i.lot_size * i.lots)}</span></td>
-                    <td className="r num">{Math.round(i.p_target * 100)}%</td>
+                    <td className="r num"><ChanceBadge p={i.p_target} size="sm" label="" /></td>
                     <td><span className={`chip ${chip}`}>{label}</span>{i.triggered_price ? <span className="small" style={{ display: "block" }}>at ₹{i.triggered_price}</span> : null}</td>
                     <td><button className="btn ghost small" type="button" onClick={() => setChart({ key: i.instrument_key, name: i.label })}>Chart</button></td>
                   </tr>

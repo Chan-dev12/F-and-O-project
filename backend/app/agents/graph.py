@@ -280,8 +280,11 @@ def build_graph(svc: Services, checkpointer):
             score = candidate_score(rep, opts)
             used = {t["instrument_key"] for t in opts["contracts"] + opts["futures"] + opts["spreads"]}
             fits = [f for f in br.fits if f["instrument_key"] in used]
+            sym_odds = (per_symbol.get(sym) or ((), {}))[1]
+            odds = {k: {"p_target": float(o["p_target"]), "p_stop": float(o["p_stop"])}  # chance of target before stop
+                    for k, o in sym_odds.items() if k in used}
             cand = {"symbol": sym, "underlying_key": key, "spot": br.spot, "report": rep, "options": opts,
-                    "fits": fits, "score": score, "events": _events_for(sym, inp["hold_days"]),
+                    "fits": fits, "odds": odds, "score": score, "events": _events_for(sym, inp["hold_days"]),
                     "news": _news_for(sym, s.news_lookback_hours), "gift": gift,
                     "snapshot_prices": {f["instrument_key"]: f["entry_price"] for f in fits} | {key: br.spot},
                     "snapshot_ts": now_ist().isoformat(timespec="seconds")}
@@ -518,6 +521,8 @@ def build_graph(svc: Services, checkpointer):
                   "entry": v.get("entry"), "stop": v.get("stop"), "target": v.get("target"), "lots": v.get("lots"),
                   "lot_size": v.get("lot_size"), "max_loss": v.get("max_loss"), "capital_used": v.get("capital_used"),
                   "reward_risk": v.get("reward_risk"), "expected_value": v.get("expected_value"),
+                  "p_target": v.get("p_used") if v.get("status") == "PROPOSE" else None,
+                  "odds": (cand.get("odds") or {}).get(v.get("instrument_key") or ""),
                   "confidence": (verdict or {}).get("confidence"), "summary": (verdict or {}).get("summary") or "; ".join(v.get("notes") or []),
                   "top_risk": (verdict or {}).get("top_risk"), "wait_trigger": trigger, "watch": bool(v.get("watch")),
                   "direction": v.get("direction"), "setup_id": v.get("setup_id"), "action": _action(v),
