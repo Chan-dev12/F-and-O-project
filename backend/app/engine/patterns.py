@@ -66,7 +66,7 @@ def _detect(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, list[dict]]:
         t = trigger(h[peak], b + PIVOT, b + PIVOT + 20, True)
         if t is not None:
             long_[t] = True
-            events.append({"i": t, "pattern": "double bottom", "direction": "long", "neckline": round(h[peak], 2)})
+            events.append({"i": t, "pattern": "double bottom", "direction": "long", "neckline": round(float(h[peak]), 2)})
     # double top
     for a, b in zip(ph, ph[1:]):
         if not (10 <= b - a <= 80) or abs(h[b] / h[a] - 1) > tol:
@@ -80,7 +80,7 @@ def _detect(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, list[dict]]:
         t = trigger(l[trough], b + PIVOT, b + PIVOT + 20, False)
         if t is not None:
             short[t] = True
-            events.append({"i": t, "pattern": "double top", "direction": "short", "neckline": round(l[trough], 2)})
+            events.append({"i": t, "pattern": "double top", "direction": "short", "neckline": round(float(l[trough]), 2)})
     # head & shoulders (top): three highs, middle the highest, shoulders similar; break of the lows between
     for a, b, d in zip(ph, ph[1:], ph[2:]):
         if not (h[b] > h[a] * 1.02 and h[b] > h[d] * 1.02 and abs(h[a] / h[d] - 1) <= tol and d - a <= 120):
@@ -92,7 +92,7 @@ def _detect(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, list[dict]]:
         t = trigger(neck, d + PIVOT, d + PIVOT + 20, False)
         if t is not None:
             short[t] = True
-            events.append({"i": t, "pattern": "head and shoulders", "direction": "short", "neckline": round(neck, 2)})
+            events.append({"i": t, "pattern": "head and shoulders", "direction": "short", "neckline": round(float(neck), 2)})
     # inverse head & shoulders (bottom)
     for a, b, d in zip(pl, pl[1:], pl[2:]):
         if not (l[b] < l[a] * 0.98 and l[b] < l[d] * 0.98 and abs(l[a] / l[d] - 1) <= tol and d - a <= 120):
@@ -104,7 +104,7 @@ def _detect(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, list[dict]]:
         t = trigger(neck, d + PIVOT, d + PIVOT + 20, True)
         if t is not None:
             long_[t] = True
-            events.append({"i": t, "pattern": "inverse head and shoulders", "direction": "long", "neckline": round(neck, 2)})
+            events.append({"i": t, "pattern": "inverse head and shoulders", "direction": "long", "neckline": round(float(neck), 2)})
     return long_, short, events
 
 
