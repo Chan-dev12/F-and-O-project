@@ -119,6 +119,9 @@ def run_budget_filter(md: MarketData, symbol: str, contracts: list[Contract], in
                 "instrument_key": eq.instrument_key, "trading_symbol": f"{symbol} (cash)", "kind": "EQ",
                 "strike": None, "expiry": None, "dte": None, "lot_size": 1, "entry_price": round(px, 2),
                 "cost_per_lot": round(px, 2), "risk_per_lot": round(stop_dist, 2), "stop_distance": round(stop_dist, 2),
+                # stop and target like every option fit, so cash stocks get "chance to hit target" too
+                "strategy": "BUY_STOCK", "stop": round(px - stop_dist, 2),
+                "target": round(px + (inp.target_r or s.target_r) * stop_dist, 2),
                 "spread_pct": 0.0, "oi_lots": None, **sz,
             })
         else:

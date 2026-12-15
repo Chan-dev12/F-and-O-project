@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import secrets
 import time
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -27,6 +28,7 @@ from ..market.base import add_trading_days, today_ist
 from ..market.broker import OrderLeg, split_spread_key
 from ..models import BrokerOrder, Decision, Run, Trade
 from ..notify import raise_alert
+from ..picks import recall
 from ..state import services
 from ..auth import current_user
 from ..models import User
@@ -51,7 +53,8 @@ def _tick(px: float, up: bool) -> float:
 
 
 class PreviewIn(BaseModel):
-    decision_id: str
+    decision_id: str | None = None
+    pick_id: str | None = Field(default=None, description="a call from 'Calls for your capital' (POST /picks)")
     lots: int | None = Field(default=None, ge=1, le=100)
     limit_price: float | None = Field(default=None, gt=0, description="single-leg orders only")
 
@@ -83,14 +86,35 @@ def _build_legs(d: Decision, lots: int, live: dict, broker, limit_price: float |
     return legs, notes
 
 
+def _from_pick(pk: dict) -> SimpleNamespace:
+    """A listed call in the shape of a Decision, so the same preview, checks and order code handle it."""
+    return SimpleNamespace(
+        id=None, decision="PICK", run_id=None, underlying=pk["symbol"], instrument_key=pk["instrument_key"],
+        contract=pk["label"], strategy=pk["strategy"], entry=pk["entry"], stop=pk["stop"], target=pk["target"],
+        lots=pk["lots"], lot_size=pk["lot_size"], capital_used=pk["capital_used"], max_loss=pk["max_loss"],
+        time_stop_days=pk["hold_days"], setup_id=None, tags=[f"strategy:{pk['strategy']}", "source:capital_picks"],
+        thesis={"status": "PROPOSE", "kind": pk["kind"], "strategy": pk["strategy"], "p_target": pk["p_target"],
+                "expected": pk["expected"], "dte": pk.get("dte"),
+                "reward_risk": round(pk["reward"] / pk["max_loss"], 2) if pk.get("max_loss") else None},
+    )
+
+
 @router.post("/orders/preview")
 def preview(body: PreviewIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
     s, svc = get_settings(), services()
     C = svc.ctx(user.id)
     b = C.broker
-    d = db.get(Decision, body.decision_id)
-    if not d or d.user_id != user.id or not d.instrument_key or (d.thesis or {}).get("status") != "PROPOSE":
-        raise HTTPException(404, "No tradable proposal with that id")
+    pick_inputs = None
+    if body.pick_id:
+        found = recall(user.id, body.pick_id)
+        if not found:
+            raise HTTPException(410, "This list is more than 30 minutes old. Refresh 'Calls for your capital' for live prices.")
+        pick, pick_inputs = found
+        d = _from_pick(pick)
+    else:
+        d = db.get(Decision, body.decision_id) if body.decision_id else None
+        if not d or d.user_id != user.id or not d.instrument_key or (d.thesis or {}).get("status") != "PROPOSE":
+            raise HTTPException(404, "No tradable proposal with that id")
     v = d.thesis
     lots = body.lots or d.lots or 1
     keys = [d.instrument_key] + [l["instrument_key"] for l in v.get("legs") or []]
@@ -107,8 +131,12 @@ def preview(body: PreviewIn, db: Session = Depends(get_db), user: User = Depends
         chk("Static IP", True, "Angel One only accepts API orders from the static IP registered in your SmartAPI app", False)
     else:
         chk("Paper mode", True, "No Angel One account connected: this records a paper order only", False)
-    chk("Judge's verdict", d.decision == "TAKE", f"The Judge said {d.decision}" +
-        ("" if d.decision == "TAKE" else ": re-run the debate instead of forcing it"), blocking=d.decision != "WAIT")
+    if d.decision == "PICK":
+        chk("Picked by the odds", True, f"From 'Calls for your capital': {round((v.get('p_target') or 0) * 100)}% chance of the "
+            f"target first, average result after charges Rs {v.get('expected') or 0:,.0f}. The agents did not debate it.", blocking=False)
+    else:
+        chk("Judge's verdict", d.decision == "TAKE", f"The Judge said {d.decision}" +
+            ("" if d.decision == "TAKE" else ": re-run the debate instead of forcing it"), blocking=d.decision != "WAIT")
     per_lot_capital = (d.capital_used or 0) / max(d.lots or 1, 1)
     value = per_lot_capital * lots
     chk("Order value cap", value <= s.max_order_value, f"Rs {value:,.0f} vs cap Rs {s.max_order_value:,.0f} (MAX_ORDER_VALUE)")
@@ -123,7 +151,7 @@ def preview(body: PreviewIn, db: Session = Depends(get_db), user: User = Depends
         margin = None
         chk("Margin available", False, f"could not check: {exc}", blocking=b.live)
     run = db.get(Run, d.run_id) if d.run_id else None
-    inputs = dict((run.inputs if run else None) or {"capital": per_lot_capital * 10, "risk_pct": 2, "hold_days": 3})
+    inputs = dict(pick_inputs or (run.inputs if run else None) or {"capital": per_lot_capital * 10, "risk_pct": 2, "hold_days": 3})
     v_now = {**v, "lots": lots, "max_loss": (d.max_loss or 0) / max(d.lots or 1, 1) * lots, "capital_used": value,
              "worst_case_loss": (v.get("worst_case_loss") or 0) / max(d.lots or 1, 1) * lots or None,
              "underlying": d.underlying}
@@ -150,7 +178,7 @@ def preview(body: PreviewIn, db: Session = Depends(get_db), user: User = Depends
     for k in [k for k, p in _PREVIEWS.items() if now - p["at"] > PREVIEW_TTL]:
         _PREVIEWS.pop(k, None)
     blocking = any(not c["ok"] and c["blocking"] for c in checks)
-    _PREVIEWS[token] = {"at": now, "user_id": user.id, "decision_id": d.id, "legs": legs, "gtt": gtt, "lots": lots, "blocking": blocking,
+    _PREVIEWS[token] = {"at": now, "user_id": user.id, "decision_id": d.id, "pick": vars(d) if d.decision == "PICK" else None, "legs": legs, "gtt": gtt, "lots": lots, "blocking": blocking,
                         "entry": px if px is not None else d.entry}
     return {"token": token, "expires_in": PREVIEW_TTL, "broker": b.name, "live": b.live, "decision": d.decision,
             "contract": d.contract, "strategy": d.strategy, "lots": lots, "lot_size": d.lot_size,
@@ -175,7 +203,7 @@ def place(body: PlaceIn, db: Session = Depends(get_db), user: User = Depends(cur
         raise HTTPException(409, "A blocking check failed in the preview. Fix it and preview again.")
     if b.live and not C.orders_enabled:
         raise HTTPException(403, "Real orders are switched off for your account.")
-    d = db.get(Decision, p["decision_id"])
+    d = db.get(Decision, p["decision_id"]) if p["decision_id"] else (SimpleNamespace(**p["pick"]) if p.get("pick") else None)
     legs: list[OrderLeg] = p["legs"]
     res = b.place_legs(legs)
     if res.ok and p["gtt"]:
@@ -187,7 +215,7 @@ def place(body: PlaceIn, db: Session = Depends(get_db), user: User = Depends(cur
     trade = None
     if res.ok and d:
         entry = p["entry"] if len(legs) > 1 else legs[0].price
-        trade = Trade(user_id=user.id, decision_id=d.id, underlying=d.underlying, instrument_key=d.instrument_key, contract=d.contract or "",
+        trade = Trade(user_id=user.id, decision_id=p["decision_id"], underlying=d.underlying, instrument_key=d.instrument_key, contract=d.contract or "",
                       strategy=d.strategy or "", setup_id=d.setup_id, mode="real" if b.live else "paper",
                       entry_price=float(entry or d.entry or 0), lots=p["lots"], lot_size=d.lot_size or 1, stop=d.stop,
                       target=d.target, time_stop_date=add_trading_days(today_ist(), d.time_stop_days or 3),

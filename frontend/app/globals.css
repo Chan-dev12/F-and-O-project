@@ -679,3 +679,37 @@ h3 { font-size: 15.5px; font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 .call.skip { border-color: var(--loss); background: var(--loss-soft); }
 .call.skip .tag { background: var(--loss); color: #fff; }
+
+/* Calls for your capital */
+.picks { margin-bottom: 18px; }
+.pick-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+.pick { width: 100%; display: grid; grid-template-columns: 28px minmax(0, 2.4fr) repeat(4, minmax(0, 1fr)) auto; gap: 12px; align-items: center;
+  text-align: left; background: var(--card); color: inherit; font: inherit; border: 1px solid var(--line); border-radius: var(--r-md);
+  padding: 12px 14px; cursor: pointer; transition: border-color .15s, background .15s; }
+.pick:hover, .pick:focus-visible { border-color: var(--brand); background: var(--brand-soft); outline: none; }
+.pick-rank { font-weight: 700; color: var(--text-3); }
+.pick-name { display: grid; gap: 4px; min-width: 0; }
+.pick-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-fig { display: grid; gap: 1px; font-size: 12px; color: var(--text-3); }
+.pick-fig b { font-size: 14px; color: var(--text); }
+.pick-fig b.up { color: var(--gain); } .pick-fig b.down { color: var(--loss); }
+.pick-go { pointer-events: none; }
+@media (max-width: 860px) {
+  .pick { grid-template-columns: 1fr 1fr; }
+  .pick-rank { display: none; }
+  .pick-name, .pick-go { grid-column: 1 / -1; }
+  .pick-go { justify-self: start; }
+}
+.not-worth { margin-top: 12px; }
+.not-worth summary { cursor: pointer; font-weight: 600; color: var(--text-2); padding: 6px 0; }
+.chooser { width: min(520px, 100%); }
+.chooser-q { margin: 16px 0 10px; font-size: 15px; }
+.chooser-options { display: grid; gap: 10px; }
+.choice { display: grid; gap: 4px; text-align: left; font: inherit; color: inherit; background: var(--card-2); border: 1.5px solid var(--line);
+  border-radius: var(--r-md); padding: 14px 16px; cursor: pointer; }
+.choice b { font-size: 15px; }
+.choice span { font-size: 13px; color: var(--text-2); line-height: 1.45; }
+.choice:hover:not(:disabled), .choice:focus-visible { border-color: var(--brand); background: var(--brand-soft); outline: none; }
+.choice.real:not(:disabled) b { color: var(--loss); }
+.choice:disabled { cursor: not-allowed; opacity: .65; }
+.linklike { background: none; border: 0; padding: 0; font: inherit; color: var(--brand); text-decoration: underline; cursor: pointer; }
