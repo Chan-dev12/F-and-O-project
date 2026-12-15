@@ -58,6 +58,15 @@ Search any option, for example `NIFTY 27000 CE 29 DEC`. Suggestions appear as yo
 - **Interactive candlestick charts** for the index, stock or option, with plan levels overlaid.
 - **One-click paper trading** with automatic exits.
 
+### Autopilot
+Each morning you set **capital, stop loss % and target %** (both as a share of capital) on the *Autopilot* page. With no numbers for a day, it skips that day.
+1. **Picks** (9:30, again at 11:30 and 13:30 while it has room for more trades): the same engine as *Calls for your capital*. Each call fits the capital and max loss, has a chance of reaching the target before the stop, and makes money on average after charges. Names with an open position, or with results, RBI, Fed or Budget inside the hold, are left out.
+2. **Chart** (each completed 15-minute bar): reads support and resistance (daily and 15-minute swings, previous day high/low/close, OI walls), **fair value gaps** and **volume**. For an index it uses the futures' volume. It enters only on a breakout with volume, or on a defended pullback into support or an FVG. It waits when a level sits between price and the target.
+3. **AI review**: Gemini weighs the budget, news, market type (trend and volatility of the stock and Nifty) and the chart, then says take or skip. It can only veto. Without Gemini, the same checks run as plain rules.
+4. **Guardrails**: trades per day, open positions, last entry time, a pause switch, and the full risk gate.
+- **Paper first.** Real orders unlock only after 30 autopilot paper trades on live data that made money after charges. Demo-data trades don't count. You then switch to Real yourself, which needs Angel One, *Allow real orders*, and a server on the static IP registered with Angel One.
+- **Real orders.** LIMIT entry; the fill is read back from the order book; unfilled orders are cancelled after 10 minutes. A GTT stop-loss is placed after the fill. The autopilot sells with a LIMIT order at the target or on the exit date, after checking the position is still there.
+
 ### Automation and alerts
 - **Auto watch.** Three times a day (9:25, 11:30, 13:30) the app picks the best contracts for your saved budget. For each one it sets an entry price slightly below the market, with stop and target. It sends the list to Telegram, then an **"Entry now"** alert when a premium reaches its entry zone.
 - **Momentum scanner.** Every minute during market hours it watches near-the-money options. It alerts on unusual premium spikes that have real traded volume behind them, and explains the likely cause: stock news, market news or price action. A **9:20 opening report** summarises gaps and the biggest gainers.
@@ -210,6 +219,10 @@ All settings are environment variables. The full list is in `backend/.env.exampl
 | Variable | Default | Purpose |
 |---|---|---|
 | `AUTOWATCH_ENABLED` | `true` | Daily watch lists and entry alerts (each user switches it on in the app). |
+| `AUTOPILOT_ENABLED` | `true` | Daily autopilot engine (each user switches it on and sets each day's numbers). |
+| `AUTOPILOT_UNLOCK_TRADES` | `30` | Closed autopilot paper trades, in profit after charges, needed before real orders. |
+| `AUTOPILOT_LAST_ENTRY` | `14:30` | No new autopilot entries after this time (IST). |
+| `AUTOPILOT_ORDER_MINUTES` | `10` | An unfilled real entry order is cancelled after this many minutes. |
 | `MOMENTUM_ENABLED` | `true` | Premium-spike scanner and 9:20 opening report. |
 | `MOMENTUM_MIN_PCT_5M` / `_15M` | `15` / `25` | Spike thresholds (% premium change in about 5 or 15 minutes). |
 | `NEWS_ENABLED` | `true` | Headline collection and classification. |

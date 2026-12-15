@@ -12,6 +12,9 @@ broker_orders      - orders sent to Angel One (or paper-recorded) after you conf
 news_items         - web headlines (India and world) with their likely market impact
 budget_changes     - budget edits made while a debate is running
 watch_ideas        - auto-watch: contracts picked each morning with an entry price to wait for
+autopilot_days     - autopilot: the capital, stop loss % and target % you set for each day
+autopilot_calls    - autopilot: calls picked for a day, their chart and AI checks, and the trade or order
+autopilot_events   - autopilot: activity log (picks, chart signals, reviews, orders, exits, guardrails)
 users              - logins; every row above that belongs to a person carries user_id
 """
 
@@ -290,6 +293,7 @@ class User(Base):
     telegram_chat_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     momentum_alerts: Mapped[bool] = mapped_column(Boolean, default=True)  # premium-spike and opening alerts
     auto_watch: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"on", capital, risk_pct, target_r, hold_days, ...}
+    autopilot: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"on", "mode", "paused", limits, kinds, symbols}
 
 
 class MarketNote(Base):
@@ -329,3 +333,85 @@ class WatchIdea(Base):
     status: Mapped[str] = mapped_column(String(12), default="watching")  # watching|triggered|expired|missed
     triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     triggered_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class AutopilotDay(Base):
+    """Today's numbers for the autopilot. No row for a day = the autopilot skips that day."""
+
+    __tablename__ = "autopilot_days"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    capital: Mapped[float] = mapped_column(Float)
+    sl_pct: Mapped[float] = mapped_column(Float)       # stop loss, % of capital (max loss per trade)
+    target_pct: Mapped[float] = mapped_column(Float)   # target, % of capital (profit per trade)
+    hold_days: Mapped[int] = mapped_column(Integer, default=3)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    planned_slots: Mapped[list] = mapped_column(JSON, default=list)  # e.g. ["09:30", "11:30"]
+
+
+class AutopilotCall(Base):
+    """One call the autopilot picked for a day, and what happened to it."""
+
+    __tablename__ = "autopilot_calls"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    symbol: Mapped[str] = mapped_column(String(32))
+    underlying_key: Mapped[str] = mapped_column(String(64), default="")
+    instrument_key: Mapped[str] = mapped_column(String(64))
+    label: Mapped[str] = mapped_column(String(96))
+    kind: Mapped[str] = mapped_column(String(8))
+    strategy: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[int] = mapped_column(Integer, default=1)  # +1 up (calls, stocks), -1 down (puts)
+    lots: Mapped[int] = mapped_column(Integer, default=1)
+    lot_size: Mapped[int] = mapped_column(Integer, default=1)
+    entry: Mapped[float] = mapped_column(Float)        # price when picked
+    stop: Mapped[float] = mapped_column(Float)
+    target: Mapped[float] = mapped_column(Float)
+    p_target: Mapped[float] = mapped_column(Float, default=0.0)
+    expected: Mapped[float] = mapped_column(Float, default=0.0)
+    charges: Mapped[float] = mapped_column(Float, default=0.0)
+    max_loss: Mapped[float] = mapped_column(Float, default=0.0)
+    cost: Mapped[float] = mapped_column(Float, default=0.0)
+    move_to_target_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    expiry: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    dte: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    hold_days: Mapped[int] = mapped_column(Integer, default=3)
+    exit_by: Mapped[date | None] = mapped_column(Date, nullable=True)
+    call_wall: Mapped[float | None] = mapped_column(Float, nullable=True)
+    put_wall: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="watching")  # watching|entered|ordered|skipped|expired|failed
+    note: Mapped[str] = mapped_column(Text, default="")       # latest reason, in words
+    chart: Mapped[dict] = mapped_column(JSON, default=dict)   # latest chart reading and decision
+    review: Mapped[dict] = mapped_column(JSON, default=dict)  # AI review (TAKE/SKIP with reasons)
+    checked_bar: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    mode: Mapped[str | None] = mapped_column(String(8), nullable=True)  # paper|real once acted on
+    trade_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    order_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    ordered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    gtt_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    exit_order_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    exit_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    exit_ordered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stop_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AutopilotEvent(Base):
+    """The autopilot's activity log: everything it decided and why."""
+
+    __tablename__ = "autopilot_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # plan|signal|review|entry|order|fill|exit|guard|skip|error|unlock|pause|setup
+    level: Mapped[str] = mapped_column(String(8), default="info")  # info|good|warn|danger
+    message: Mapped[str] = mapped_column(Text)
+    call_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
