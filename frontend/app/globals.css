@@ -713,3 +713,25 @@ h3 { font-size: 15.5px; font-weight: 600; }
 .choice.real:not(:disabled) b { color: var(--loss); }
 .choice:disabled { cursor: not-allowed; opacity: .65; }
 .linklike { background: none; border: 0; padding: 0; font: inherit; color: var(--brand); text-decoration: underline; cursor: pointer; }
+
+/* Chance of success, top right of a trade box */
+.chance-badge { display: inline-grid; justify-items: end; line-height: 1.1; padding: 6px 10px; border-radius: var(--r-md); border: 1px solid transparent; flex-shrink: 0; }
+.chance-badge b { font-size: 20px; font-weight: 800; }
+.chance-badge span { font-size: 11px; color: var(--text-2); white-space: nowrap; }
+.chance-badge .stop { color: var(--text-3); }
+.chance-badge.lg b { font-size: 26px; }
+.chance-badge.sm { padding: 2px 8px; }
+.chance-badge.sm b { font-size: 14px; }
+.chance-badge.good { background: var(--gain-soft); border-color: var(--gain); }
+.chance-badge.good b { color: var(--gain); }
+.chance-badge.fair { background: var(--amber-soft); border-color: var(--amber); }
+.chance-badge.fair b { color: var(--amber); }
+.chance-badge.low { background: var(--loss-soft); border-color: var(--loss); }
+.chance-badge.low b { color: var(--loss); }
+.seal { position: relative; }
+.seal > .chance-badge { position: absolute; top: 16px; right: 18px; }
+.call-card > .panel-title { align-items: flex-start; }
+.call-card > .panel-title h2 { margin-bottom: 6px; }
+.chooser-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.pick { grid-template-columns: 28px minmax(0, 2.4fr) repeat(3, minmax(0, 1fr)) auto auto; }
+@media (max-width: 860px) { .pick .chance-badge { grid-column: 1 / -1; justify-self: start; justify-items: start; } }

@@ -7,6 +7,7 @@ import { clock, pct, pctRaw, price, rMult, rupees, setupLabel, signedRupees, str
 import BudgetFields, { Budget, budgetError } from "@/components/BudgetFields";
 import Info, { InfoText, VerdictChip } from "@/components/Info";
 import TradeDialog from "@/components/TradeDialog";
+import ChanceBadge from "@/components/ChanceBadge";
 import OrderTicket from "@/components/OrderTicket";
 import { ChartModal } from "@/components/PriceChart";
 import { useDesk, marketOpen } from "@/components/Shell";
@@ -262,7 +263,8 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
             )}
             <div className="transcript">
               {s.turns.map((t) => <TurnView key={t.id} t={t} />)}
-              {s.results.map((r) => <Seal key={r.decision_id} r={r} quotes={quotes} />)}
+              {s.results.map((r) => <Seal key={r.decision_id} r={r} quotes={quotes}
+                                          odds={r.odds ?? (s.shortlist?.items || []).find((x: any) => x.instrument_key === r.instrument_key)} />)}
             </div>
             {(s.status === "running" || s.status === "paused" || s.status === "pausing") && <AskBar id={id} s={s} />}
       </section>
@@ -758,13 +760,20 @@ function YourCall({ results, noTrade, status, inputs }: { results: any[]; noTrad
   );
 }
 
-function Seal({ r, quotes }: { r: any; quotes: Record<string, any> }) {
+function Seal({ r, quotes, odds }: { r: any; quotes: Record<string, any>; odds?: any }) {
+  // same odds model as every other trade box; the debate's own (often rosier) estimate goes in the tooltip
+  const chance = odds?.p_target ?? r.p_target;
+  const chanceTip = odds?.p_target != null && r.p_target != null && Math.abs(odds.p_target - r.p_target) >= 0.1
+    ? `Odds model: ${Math.round(odds.p_target * 100)}% chance of reaching the target before the stop. The debate assumed `
+      + `${Math.round(r.p_target * 100)}% from the strategy's track record. Estimates from past price moves, not promises.`
+    : undefined;
   const [dialog, setDialog] = useState<null | "paper" | "real">(null);
   const [ticket, setTicket] = useState(false);
   const word = r.decision === "NO_SETUP" ? "No trade" : r.decision;
   const live = r.instrument_key ? quotes[r.instrument_key]?.ltp : null;
   return (
     <div className={`seal ${r.decision.toLowerCase()}`} aria-live="polite">
+      {r.contract && r.decision !== "NO_SETUP" && <ChanceBadge p={chance} stop={odds?.p_stop} size="lg" title={chanceTip} />}
       <div className="word">{word}</div>
       <div>
         <div className="what">{r.symbol}{r.contract ? `: ${strategyLabel(r.strategy)} ${nameOf(r)}` : ""}</div>
@@ -887,7 +896,7 @@ function BestForTarget({ sl, status }: { sl: any; status: string }) {
                   <td className="r num">{f.lots} × {f.lot_size}</td>
                   <td className="r num up">{price(f.target)}<span className="small" style={{ display: "block" }}>+{rupees(f.reward_lot)}/lot</span></td>
                   <td className="r num down">{price(f.stop)}<span className="small" style={{ display: "block" }}>−{rupees(f.risk_lot)}/lot</span></td>
-                  <td className="r num"><b>{pc(f.p_target)}</b></td>
+                  <td className="r num"><ChanceBadge p={f.p_target} size="sm" label="" /></td>
                   <td className="r num">{pc(f.p_stop)}</td>
                   <td className={`r num ${f.exp_pnl_lot >= 0 ? "up" : "down"}`}>{f.exp_pnl_lot >= 0 ? "+" : "−"}{rupees(Math.abs(f.exp_pnl_lot))}</td>
                   <td className="r" style={{ whiteSpace: "nowrap" }}>
