@@ -43,6 +43,7 @@ export const useDesk = () => useContext(DeskCtx);
 const NAV = [
   { href: "/", label: "Explore" },
   { href: "/analyze", label: "Analyze a call" },
+  { href: "/autopilot", label: "Autopilot" },
   { href: "/account", label: "Account" },
   { href: "/journal", label: "Journal" },
   { href: "/lessons", label: "Lessons" },
@@ -54,6 +55,7 @@ const NAV = [
 const TABS = [
   { href: "/", label: "Explore", d: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" },
   { href: "/analyze", label: "Analyze", d: "M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm5 11.5L20 20" },
+  { href: "/autopilot", label: "Autopilot", d: "M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2l.9-5.5-4-3.9 5.5-.8z" },
   { href: "/journal", label: "Journal", d: "M6 3h11a1 1 0 0 1 1 1v17l-3.5-2-3.5 2-3.5-2L4 21V5a2 2 0 0 1 2-2zm2 5h7M8 12h7" },
   { href: "/calendar", label: "News", d: "M4 5h16v14H4zM4 9h16M8 3v4M16 3v4M8 13h3" },
   { href: "/account", label: "Account", d: "M3 7h18v12H3zM3 11h18M16 15h2" },

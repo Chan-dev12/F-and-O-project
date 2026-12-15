@@ -118,6 +118,8 @@ class Broker(Protocol):
     def place_legs(self, legs: list[OrderLeg]) -> OrderResult: ...
     def create_stoploss_gtt(self, leg: OrderLeg, trigger: float, limit_price: float) -> str | None: ...
     def order_book(self) -> list[dict]: ...
+    def cancel_order(self, order_id: str) -> bool: ...
+    def cancel_gtt(self, gtt_id: str, instrument_key: str) -> bool: ...
     def margin_for(self, legs: list[OrderLeg]) -> tuple[float, bool]: ...
 
 
@@ -152,6 +154,12 @@ class PaperBroker:
 
     def order_book(self) -> list[dict]:
         return []
+
+    def cancel_order(self, order_id: str) -> bool:
+        return True
+
+    def cancel_gtt(self, gtt_id: str, instrument_key: str) -> bool:
+        return True
 
     def margin_for(self, legs: list[OrderLeg]) -> tuple[float, bool]:
         # Rough paper estimate: premium paid on bought legs; sold legs are assumed hedged by the

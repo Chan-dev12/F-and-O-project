@@ -22,6 +22,7 @@ from datetime import date
 
 from .config import Settings
 from .engine.budget import FilterInputs, run_budget_filter
+from .engine.oi import analyze_oi
 from .engine.target_odds import target_odds
 from .market.base import add_trading_days
 
@@ -41,6 +42,14 @@ def _symbols(inp: dict, s: Settings) -> list[str]:
     mine = [x.strip().upper() for x in inp.get("universe") or [] if str(x).strip()]
     idx = ["NIFTY", "BANKNIFTY"] if inp.get("allow_index_options") else []
     return list(dict.fromkeys(idx + (mine or s.universe_list)))[:25]
+
+
+def worst_case_lots(kind: str, entry: float, lot_size: int, lots: int, capital: float, s: Settings) -> int:
+    """Bought options can go to zero: keep the premium paid within the worst-case limit the risk gate applies."""
+    if kind not in ("CE", "PE"):
+        return lots
+    cap = capital * s.max_worst_case_pct / 100
+    return min(lots, int(cap // (entry * lot_size)) if entry * lot_size > 0 else 0)
 
 
 def _why_not(p_target: float, ev: float, charges: float, gross: float) -> str:
@@ -79,6 +88,16 @@ def find_picks(md, s: Settings, inp: dict, today: date) -> dict:
             raise ValueError(f"only {len(candles)} daily candles")
         br = run_budget_filter(md, sym, contracts[sym], fi, s, today, candles)
         fits = [f for f in br.fits if f.get("kind") in STRATEGY]
+        walls = {}
+        for chain in br.chains.values():  # OI walls of the nearest expiry: support and resistance from option writers
+            try:
+                oi = analyze_oi(chain)
+                walls = {"call_wall": oi.get("call_wall"), "put_wall": oi.get("put_wall")}
+            except Exception:
+                pass
+            break
+        for f in fits:
+            f["_walls"] = walls
         return br, fits, target_odds(fits, candles, br.spot, fi.hold_days, today, s.risk_free_rate)
 
     rows, closest, examined, fitting, skipped = [], [], 0, 0, []
@@ -119,13 +138,24 @@ def find_picks(md, s: Settings, inp: dict, today: date) -> dict:
         if n >= CHARGE_CHECKS:
             break
         lots, lot = max(int(f.get("lots") or 1), 1), int(f.get("lot_size") or 1)
-        qty = lots * lot
         entry, stop, target = float(f["entry_price"]), float(f["stop"]), float(f["target"])
+        lots = worst_case_lots(f["kind"], entry, lot, lots, fi.capital, s)
+        if lots < 1:
+            if len(poor) < 8:
+                poor.append({"id": secrets.token_urlsafe(8), "symbol": sym, "instrument_key": f["instrument_key"],
+                             "label": f.get("label") or f["trading_symbol"], "kind": f["kind"], "cost": round(entry * lot, 0),
+                             "p_target": o["p_target"], "charges": 0, "expected": 0,
+                             "why_not": f"One lot costs Rs {entry * lot:,.0f}: if it went to zero that is more than the "
+                                        f"{s.max_worst_case_pct:g}% of capital the risk rules allow."})
+            continue
+        qty = lots * lot
         charges = charge(f["instrument_key"], qty, entry, "BUY") + charge(f["instrument_key"], qty, (entry + target) / 2, "SELL")
         gross = float(o["exp_pnl_lot"]) * lots
         ev = gross - charges
         pick = {
             "id": secrets.token_urlsafe(8), "symbol": sym, "instrument_key": f["instrument_key"],
+            "underlying_key": f.get("underlying_key") or keys.get(sym, ""),
+            "call_wall": (f.get("_walls") or {}).get("call_wall"), "put_wall": (f.get("_walls") or {}).get("put_wall"),
             "label": f.get("label") or f["trading_symbol"], "trading_symbol": f["trading_symbol"], "kind": f["kind"],
             "strategy": STRATEGY[f["kind"]], "strike": f.get("strike"), "expiry": str(f.get("expiry"))[:10] if f.get("expiry") else None,
             "dte": f.get("dte"), "entry": round(entry, 2), "stop": round(stop, 2), "target": round(target, 2),

@@ -9,7 +9,8 @@ For WAIT verdicts from the last 2 days: alerts when the price comes back inside 
 so you can re-run the debate. With Angel One connected it also watches your live day P&L
 against the daily loss limit.
 
-It never places, modifies or cancels a real order. Real trades only get alerts.
+It never places, modifies or cancels a real order. Real trades only get alerts. Real trades the autopilot
+opened are left to the autopilot, which places their exit orders itself.
 """
 
 from __future__ import annotations
@@ -121,6 +122,8 @@ class TradeManager:
     def _check_trade(self, db, t: Trade, px: float, C) -> list[dict]:
         sign = strategy_sign(t.strategy)
         paper = t.mode == "paper"
+        if not paper and "source:autopilot" in (t.tags or []):
+            return []  # the autopilot manages its own real exits (autopilot.manage_exits)
         name = t.contract
         out = []
 

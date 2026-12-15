@@ -68,6 +68,8 @@ def init_db() -> None:
             conn.execute(text("ALTER TABLE users ADD COLUMN momentum_alerts BOOLEAN DEFAULT TRUE"))
         if "auto_watch" not in ucols:
             conn.execute(text("ALTER TABLE users ADD COLUMN auto_watch JSON"))
+        if "autopilot" not in ucols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN autopilot JSON"))
         tcols = {c["name"] for c in insp.get_columns("trades")}
         if "time_stop_at" not in tcols:
             conn.execute(text("ALTER TABLE trades ADD COLUMN time_stop_at TIMESTAMP WITH TIME ZONE"

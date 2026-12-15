@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     # --- Alerts (free Telegram bot) -----------------------------------------
     # --- Momentum scanner: alerts when an option premium shoots up (plus a 9:20 opening report) ---
     autowatch_enabled: bool = True  # morning watch list + "entry now" alerts for users who switch it on
+    autopilot_enabled: bool = True  # daily autopilot (paper first) for users who switch it on
+    autopilot_unlock_trades: int = 30  # closed autopilot paper trades needed (with net profit) before real orders
+    autopilot_last_entry: str = "14:30"  # no new autopilot entries after this time (IST)
+    autopilot_order_minutes: int = 10  # an unfilled real entry order is cancelled after this long
     momentum_enabled: bool = True
     momentum_interval_seconds: int = 60
     momentum_min_pct_5m: float = 15.0     # premium up at least this % in ~5 minutes

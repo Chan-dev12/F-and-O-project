@@ -13,3 +13,4 @@ os.environ["AUTOWATCH_ENABLED"] = "false"
 os.environ["ADMIN_USERNAME"] = "admin"
 os.environ["ADMIN_PASSWORD"] = "admin-pass-123"
 os.environ["SECRET_KEY"] = "test-secret"
+os.environ["AUTOPILOT_ENABLED"] = "false"  # tests drive the autopilot by hand
