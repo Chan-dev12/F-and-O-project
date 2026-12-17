@@ -84,7 +84,8 @@ def _state(db: Session, user: User) -> dict:
         "open_trades": [{"id": t.id, "contract": t.contract, "mode": t.mode, "entry": t.entry_price, "stop": t.stop,
                          "target": t.target, "qty": t.lots * t.lot_size, "exit_by": t.time_stop_date.isoformat() if t.time_stop_date else None}
                         for t in open_trades],
-        "running": bool(ap and ap.running), "last_tick": ap.last_tick if ap else None, "last_error": ap.last_error if ap else None,
+        "running": bool(ap and ap.running), "last_tick": ap.last_tick if ap else None,
+        "started_at": ap.started_at if ap else None, "last_error": ap.last_error if ap else None,
         "market": {"open": market_open(), "data_mode": C.data_mode},
         "rules": {"min_reward_risk": s.min_reward_risk, "last_entry": s.autopilot_last_entry, "plan_slots": list(PLAN_SLOTS),
                   "option_stop_pct": s.option_stop_pct, "stock_stop_atr": s.futures_stop_atr, "unlock_trades": s.autopilot_unlock_trades,

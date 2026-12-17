@@ -159,6 +159,7 @@ class Autopilot:
         self.s, self.contexts, self.tg, self.pool, self.clock = settings, contexts, telegram, pool, clock
         self.last_error: str | None = None
         self.last_tick: str | None = None
+        self.started_at: str = now_ist().isoformat(timespec="seconds")  # when this server process (re)started
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
