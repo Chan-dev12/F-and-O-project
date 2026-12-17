@@ -20,7 +20,7 @@ type State = {
     avg_chance: number | null; unlocked: boolean; demo_trades: number };
   real: { ready: boolean; reason: string; broker_live: boolean; orders_enabled: boolean };
   open_trades: { id: string; contract: string; mode: string; entry: number; stop: number; target: number; qty: number; exit_by?: string }[];
-  running: boolean; last_tick?: string; last_error?: string; market: { open: boolean; data_mode: string };
+  running: boolean; last_tick?: string; started_at?: string; last_error?: string; market: { open: boolean; data_mode: string };
   rules: { min_reward_risk: number; last_entry: string; plan_slots: string[]; option_stop_pct: number; stock_stop_atr: number;
     unlock_trades: number; order_minutes: number };
 };
@@ -60,7 +60,10 @@ export default function Autopilot() {
     setBusy("");
   }
 
-  if (!st || !form) return <p className="small">{err || "Loading the autopilot…"}</p>;
+  if (!st || !form) {
+    const old = /not found/i.test(err);
+    return <p className={err ? "error-text" : "small"}>{old ? "The backend is running an older version without the autopilot. Redeploy the backend on Render (Manual Deploy → Deploy latest commit), then reload this page." : err || "Loading the autopilot…"}</p>;
+  }
   const cap = Number(form.capital), sl = Number(form.sl_pct), tp = Number(form.target_pct);
   const minR = st.rules.min_reward_risk;
   const formErr = !(cap > 0) ? "Enter your capital." : !(sl > 0 && sl <= 10) ? "Stop loss must be between 0 and 10% of capital."
@@ -89,6 +92,7 @@ export default function Autopilot() {
         </div>
       </div>
       {err && <p className="error-text" role="alert">{err}</p>}
+      <EngineHealth st={st} />
 
       <div className="grid-2">
         <div>
@@ -295,6 +299,29 @@ export default function Autopilot() {
         </div>
       </div>
     </>
+  );
+}
+
+/** Says plainly when the engine could not have been trading: off, not set today, or a server that was asleep. */
+function EngineHealth({ st }: { st: State }) {
+  if (!st.market.open || !st.settings.on || st.settings.paused || !st.today) return null;
+  const now = Date.now();
+  const mins = (iso?: string) => (iso ? (now - Date.parse(iso)) / 60000 : Infinity);
+  const open = new Date(); open.setHours(9, 30, 0, 0);
+  if (!st.running) {
+    return <p className="warn-strip panel" role="alert">The autopilot engine is not running on the server (AUTOPILOT_ENABLED may be false). No trades can be taken.</p>;
+  }
+  const wokeLate = st.started_at && Date.parse(st.started_at) > open.getTime() && mins(st.started_at) < 20;
+  const stale = mins(st.last_tick) > 5 && mins(st.started_at) > 3;
+  if (!wokeLate && !stale) return null;
+  return (
+    <p className="warn-strip panel" role="alert">
+      {stale ? `The engine hasn't checked the market since ${st.last_tick ? clock(st.last_tick, false) : "the server started"}. `
+        : `The server was asleep and only woke up at ${clock(st.started_at!, false)}, so the autopilot missed the market before that. `}
+      On Render&apos;s free plan the backend sleeps after about 15 minutes with no visitors, and nothing trades while it sleeps.
+      Keep it awake in market hours with the <b>keep-awake</b> GitHub Action (set the <code>BACKEND_URL</code> repository variable), or a free pinger
+      such as cron-job.org calling <code>/health</code> every 10 minutes.
+    </p>
   );
 }
 
