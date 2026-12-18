@@ -160,6 +160,7 @@ class Autopilot:
         self.last_error: str | None = None
         self.last_tick: str | None = None
         self.started_at: str = now_ist().isoformat(timespec="seconds")  # when this server process (re)started
+        self._expired_day: date | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -225,8 +226,9 @@ class Autopilot:
         if now.weekday() >= 5:
             return out
         if not market_open(now):
-            if now.hour * 60 + now.minute >= 15 * 60 + 30:
-                self._expire_day(now.date())
+            if now.hour * 60 + now.minute >= 15 * 60 + 30 and self._expired_day != now.date():
+                self._expire_day(now.date())  # once a day: a server kept awake at night must not query the database every minute
+                self._expired_day = now.date()
             return out
         with session_scope() as db:
             users = [u.id for u in db.scalars(select(User).where(User.active.is_(True))).all() if prefs(u)["on"]]
