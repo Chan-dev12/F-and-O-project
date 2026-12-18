@@ -769,3 +769,26 @@ h3 { font-size: 15.5px; font-weight: 600; }
 .ap-log li.lvl-danger span:last-child { color: var(--loss); font-weight: 600; }
 .seg button:disabled { cursor: not-allowed; opacity: .6; }
 .btn.danger { background: var(--loss); border-color: var(--loss); color: #fff; }
+
+/* Market wrap (News tab) */
+.wrap { margin-bottom: 18px; }
+.wrap-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.wrap-actions .select { width: auto; padding: 6px 10px; }
+.wrap-tape { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 8px 0 14px; }
+.wrap-tape div, .wrap-figs > div { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card-2); }
+.wrap-tape span, .wrap-figs span { font-size: 12px; color: var(--text-3); }
+.wrap-tape span.up, .wrap-figs span.up { color: var(--gain); } .wrap-tape span.down, .wrap-figs span.down { color: var(--loss); }
+.wrap-tape b { font-size: 17px; }
+.wrap-headline { font-size: 18px; margin: 6px 0; }
+.wrap-drivers { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 10px 0; }
+.wrap-drivers h4 { margin: 0 0 6px; font-size: 14px; }
+.wrap-drivers ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; }
+@media (max-width: 700px) { .wrap-drivers { grid-template-columns: 1fr; } }
+.wrap-next { margin-top: 12px; padding: 14px; border-radius: var(--r-md); border: 1px solid var(--line); }
+.wrap-next h3 { margin: 0; font-size: 16px; }
+.wrap-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 10px 0; }
+.wrap-figs b { font-size: 16px; }
+.wrap-bar { position: relative; height: 6px; border-radius: 99px; background: var(--line); margin-top: 6px; }
+.wrap-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--brand); }
+.wrap-bar em { position: absolute; top: -3px; width: 2px; height: 12px; background: var(--text-2); }
+.check.inline { display: inline-flex; gap: 4px; align-items: center; }

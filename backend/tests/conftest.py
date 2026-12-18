@@ -14,3 +14,4 @@ os.environ["ADMIN_USERNAME"] = "admin"
 os.environ["ADMIN_PASSWORD"] = "admin-pass-123"
 os.environ["SECRET_KEY"] = "test-secret"
 os.environ["AUTOPILOT_ENABLED"] = "false"  # tests drive the autopilot by hand
+os.environ["MARKET_WRAP_ENABLED"] = "false"  # tests build wraps by hand

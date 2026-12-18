@@ -69,6 +69,14 @@ Each morning you set **capital, stop loss % and target %** (both as a share of c
 
 **Keep the backend awake (free Render plan).** Render puts a free backend to sleep after about 15 minutes without visitors. While it sleeps, the autopilot, Auto watch and the trade manager don't run, so no trades are taken. The *Keep the backend awake in market hours* GitHub Action (`.github/workflows/keep-awake.yml`) pings `/health` every 10 minutes from 8:30 to 16:20 IST on weekdays. To turn it on, add a repository variable `BACKEND_URL` (Settings → Secrets and variables → Actions → Variables) set to your backend's address. The Autopilot page shows a warning when the server was asleep.
 
+### Daily market wrap (News tab + Telegram)
+Every weekday at 3:40 pm the backend writes up the day: what Nifty, Bank Nifty and Fin Nifty did, and when the high and low came. It covers what pushed the market up or down: breadth, sectors, top and bottom stocks, India VIX and today's news. Then it gives an outlook for tomorrow:
+- how Nifty did on the day after past days like today (same direction, similar size, similar close), against all days;
+- the likely range from a typical day's move;
+- support and resistance, and the Nifty option writers' walls (PCR, max pain).
+
+Every number is computed in code. Gemini only writes it up in plain words; without Gemini, the same facts are written up by rules. It appears at the top of *News & events*, where you can also press *Build now* for "so far" during the day. It is sent to every linked Telegram chat; each user can turn that off there. Set `MARKET_WRAP_ENABLED=false` to switch it off.
+
 ### Automation and alerts
 - **Auto watch.** Three times a day (9:25, 11:30, 13:30) the app picks the best contracts for your saved budget. For each one it sets an entry price slightly below the market, with stop and target. It sends the list to Telegram, then an **"Entry now"** alert when a premium reaches its entry zone.
 - **Momentum scanner.** Every minute during market hours it watches near-the-money options. It alerts on unusual premium spikes that have real traded volume behind them, and explains the likely cause: stock news, market news or price action. A **9:20 opening report** summarises gaps and the biggest gainers.
@@ -221,6 +229,7 @@ All settings are environment variables. The full list is in `backend/.env.exampl
 | Variable | Default | Purpose |
 |---|---|---|
 | `AUTOWATCH_ENABLED` | `true` | Daily watch lists and entry alerts (each user switches it on in the app). |
+| `MARKET_WRAP_ENABLED` | `true` | Daily market wrap after the close (News tab and Telegram). |
 | `AUTOPILOT_ENABLED` | `true` | Daily autopilot engine (each user switches it on and sets each day's numbers). |
 | `AUTOPILOT_UNLOCK_TRADES` | `30` | Closed autopilot paper trades, in profit after charges, needed before real orders. |
 | `AUTOPILOT_LAST_ENTRY` | `14:30` | No new autopilot entries after this time (IST). |
