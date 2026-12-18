@@ -1,14 +1,22 @@
-name: Keep the backend awake in market hours
+name: Keep the backend awake
 
-# Render's free plan puts the backend to sleep after ~15 minutes without visitors. While it sleeps, the
-# autopilot, Auto watch and the trade manager don't run, so no trades are taken or managed.
-# This pings /health every 10 minutes from 08:30 to 16:20 IST, Monday to Friday.
-# Setup: GitHub repo > Settings > Secrets and variables > Actions > Variables > New variable
-#        BACKEND_URL = https://<your-backend>.onrender.com   (no trailing slash)
+# Render's free plan puts the backend to sleep after 15 minutes without visitors, and the first visit after that
+# waits about a minute while it wakes up. While it sleeps the autopilot, Auto watch, the trade manager and the
+# market wrap don't run either. This pings /health every 10 minutes, day and night, so it never sleeps.
+#
+# Setup (once): GitHub repo > Settings > Secrets and variables > Actions > Variables > New variable
+#   BACKEND_URL = https://<your-backend>.onrender.com   (no trailing slash)
+#
+# Budget: Render gives each workspace 750 free instance hours a month. One service awake all month uses
+# 720-744 of them, so this fits only if it is the ONLY free web service in your Render workspace. If the hours
+# run out, Render suspends all free services until the next month. To ping only in market hours instead,
+# change the cron line to "*/10 3-10 * * 1-5" (08:30-16:20 IST on weekdays).
+#
+# GitHub may start scheduled runs a few minutes late when it is busy; an occasional sleep can still happen.
 
 on:
   schedule:
-    - cron: "*/10 3-10 * * 1-5"  # UTC: 03:00-10:50 = 08:30-16:20 IST
+    - cron: "*/10 * * * *"  # every 10 minutes, all day, every day
   workflow_dispatch:
 
 jobs:
@@ -24,6 +32,6 @@ jobs:
             echo "::warning::Set the BACKEND_URL repository variable (Settings > Secrets and variables > Actions > Variables)."
             exit 0
           fi
-          # a sleeping free instance takes up to a minute to wake: retry patiently
+          # a sleeping free instance takes about a minute to wake: retry patiently
           curl -fsS --retry 4 --retry-delay 20 --retry-all-errors --max-time 90 "${BACKEND_URL%/}/health" -o /dev/null
           echo "Backend is awake."

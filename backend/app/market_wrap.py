@@ -337,6 +337,7 @@ class MarketWrapService:
     def __init__(self, settings: Settings, md, pool=None, telegram=None, broker_kind: str = "demo", clock=now_ist):
         self.s, self.md, self.pool, self.tg, self.kind, self.clock = settings, md, pool, telegram, broker_kind, clock
         self.last_error: str | None = None
+        self._done_day: date | None = None  # today's final wrap is built: no more database checks today
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -361,13 +362,16 @@ class MarketWrapService:
     def tick(self, now: datetime | None = None) -> bool:
         """After 15:40 on a weekday, once: build today's final wrap and send it."""
         now = (now or self.clock()).astimezone(IST)
-        if now.weekday() >= 5 or (now.hour, now.minute) < WRAP_AT or now.hour >= 22:
+        if now.weekday() >= 5 or (now.hour, now.minute) < WRAP_AT or now.hour >= 22 or self._done_day == now.date():
             return False
         with session_scope() as db:
             row = db.scalars(select(MarketWrap).where(MarketWrap.day == now.date())).first()
             if row is not None and row.final:
+                self._done_day = now.date()
                 return False
-        self.generate(now, send=True)
+        w = self.generate(now, send=True)
+        if w.get("final") and w.get("day") == now.date().isoformat():
+            self._done_day = now.date()
         return True
 
     def generate(self, now: datetime | None = None, send: bool = False) -> dict:

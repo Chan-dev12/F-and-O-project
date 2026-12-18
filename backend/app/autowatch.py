@@ -114,6 +114,7 @@ class AutoWatch:
         self.planned: dict[str, set] = {}  # user id -> plan slots done today, e.g. {"2026-12-11 9:25"}
         self.last_error: str | None = None
         self._stop = threading.Event()
+        self._expired_day = None  # the day whose leftover ideas were already expired
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
 
@@ -140,8 +141,9 @@ class AutoWatch:
         now = now or self.clock()
         out = {"planned": [], "alerts": 0}
         if not market_open(now):
-            if now.weekday() < 5 and now.hour * 60 + now.minute >= 915:
-                self._expire(now.date())
+            if now.weekday() < 5 and now.hour * 60 + now.minute >= 915 and self._expired_day != now.date():
+                self._expire(now.date())  # once a day: a server kept awake at night must not query the database every minute
+                self._expired_day = now.date()
             return out
         with session_scope() as db:
             users = [u.id for u in db.scalars(select(User).where(User.active.is_(True))).all() if prefs(u)["on"]]
