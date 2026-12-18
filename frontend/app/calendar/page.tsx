@@ -5,6 +5,7 @@ import { api, post } from "@/lib/api";
 import { when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
 import Movers from "@/components/Movers";
+import MarketWrap from "@/components/MarketWrap";
 
 const KINDS = [["results", "Results"], ["dividend", "Dividend / record date"], ["rbi", "RBI policy"], ["fed", "US Fed"], ["budget", "Budget"], ["expiry", "Expiry"], ["other", "Other"]];
 
@@ -32,6 +33,7 @@ export default function Calendar() {
           <p className="lede">Results dates, RBI meetings and other events. The Betrayer checks this list for anything inside your holding period, and lessons learn from it (for example, buying calls the day before results). Dated events found in web news are added automatically and marked [web].</p>
         </div>
       </div>
+      {health && <MarketWrap />}
       <Movers isAdmin={!!health?.user?.is_admin} />
       <div className="grid-desk">
         <form className="panel" onSubmit={add}>

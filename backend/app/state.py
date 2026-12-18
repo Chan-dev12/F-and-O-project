@@ -24,6 +24,7 @@ class AppServices:
         self.scanner = None
         self.autowatch = None
         self.autopilot = None
+        self.wrap = None
 
     def ctx(self, user_id: str | None):
         """Market data, live prices and broker for one user (see contexts.py)."""
@@ -127,6 +128,11 @@ def init_services() -> AppServices:
     _svc.autopilot = Autopilot(s, contexts, tg, brains.pool)
     if s.autopilot_enabled:
         _svc.autopilot.start()
+    from .market_wrap import MarketWrapService
+
+    _svc.wrap = MarketWrapService(s, md, brains.pool, tg, s.data_mode)
+    if s.market_wrap_enabled:
+        _svc.wrap.start()
     if s.news_enabled:
         news.start()
     from .market.giftnifty import GiftNifty
@@ -190,6 +196,8 @@ def shutdown() -> None:
             _svc.autowatch.stop()
         if getattr(_svc, "autopilot", None):
             _svc.autopilot.stop()
+        if getattr(_svc, "wrap", None):
+            _svc.wrap.stop()
         if _svc.news:
             _svc.news.stop()
         if _svc.gift:

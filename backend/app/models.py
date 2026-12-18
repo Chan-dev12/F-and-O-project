@@ -15,6 +15,7 @@ watch_ideas        - auto-watch: contracts picked each morning with an entry pri
 autopilot_days     - autopilot: the capital, stop loss % and target % you set for each day
 autopilot_calls    - autopilot: calls picked for a day, their chart and AI checks, and the trade or order
 autopilot_events   - autopilot: activity log (picks, chart signals, reviews, orders, exits, guardrails)
+market_wraps       - the daily market wrap: facts, the write-up, and when it went to Telegram
 users              - logins; every row above that belongs to a person carries user_id
 """
 
@@ -294,6 +295,7 @@ class User(Base):
     momentum_alerts: Mapped[bool] = mapped_column(Boolean, default=True)  # premium-spike and opening alerts
     auto_watch: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"on", capital, risk_pct, target_r, hold_days, ...}
     autopilot: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"on", "mode", "paused", limits, kinds, symbols}
+    wrap_telegram: Mapped[bool] = mapped_column(Boolean, default=True)  # send me the daily market wrap on Telegram
 
 
 class MarketNote(Base):
@@ -415,3 +417,18 @@ class AutopilotEvent(Base):
     level: Mapped[str] = mapped_column(String(8), default="info")  # info|good|warn|danger
     message: Mapped[str] = mapped_column(Text)
     call_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class MarketWrap(Base):
+    """One day's market wrap: what happened, why, and tomorrow's odds and levels."""
+
+    __tablename__ = "market_wraps"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    day: Mapped[date] = mapped_column(Date, unique=True, index=True)
+    final: Mapped[bool] = mapped_column(Boolean, default=False)  # False = written during the day ("so far")
+    facts: Mapped[dict] = mapped_column(JSON, default=dict)      # every number, computed in code
+    text: Mapped[dict] = mapped_column(JSON, default=dict)       # headline, what happened, drivers, outlook, watch
+    by: Mapped[str] = mapped_column(String(8), default="rules")  # gemini|rules
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
