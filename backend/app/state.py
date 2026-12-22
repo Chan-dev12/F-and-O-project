@@ -25,6 +25,7 @@ class AppServices:
         self.autowatch = None
         self.autopilot = None
         self.wrap = None
+        self.nse = None
 
     def ctx(self, user_id: str | None):
         """Market data, live prices and broker for one user (see contexts.py)."""
@@ -128,6 +129,9 @@ def init_services() -> AppServices:
     _svc.autopilot = Autopilot(s, contexts, tg, brains.pool)
     if s.autopilot_enabled:
         _svc.autopilot.start()
+    from .market.nse_mcp import NseData
+
+    _svc.nse = NseData(enabled=s.nse_mcp_enabled and s.data_mode != "demo")
     from .market_wrap import MarketWrapService
 
     _svc.wrap = MarketWrapService(s, md, brains.pool, tg, s.data_mode)

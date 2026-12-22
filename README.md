@@ -77,6 +77,9 @@ Every weekday at 3:40 pm the backend writes up the day: what Nifty, Bank Nifty a
 
 Every number is computed in code. Gemini only writes it up in plain words; without Gemini, the same facts are written up by rules. It appears at the top of *News & events*, where you can also press *Build now* for "so far" during the day. It is sent to every linked Telegram chat; each user can turn that off there. Set `MARKET_WRAP_ENABLED=false` to switch it off.
 
+### NSE data (official MCP servers)
+NSE runs free MCP servers with no login or key. `bhavcopy` has about 5 years of end-of-day cash-market data: history, breadth, top movers, corporate actions. `live` has a cash-market snapshot 1–3 minutes behind. They have **no F&O data**, so Angel One stays the app's market data. NSE's terms allow the data for information and education only, not real-time trading or commercial use, so nothing that times or places a trade reads it. The backend talks to them directly (`app/market/nse_mcp.py`) and matches arguments to each tool's published input schema at call time, because NSE says tool names and schemas may change. If NSE can't be reached, callers get nothing and carry on, and the client waits 30 minutes before trying again. NSE blocks some regions outside India, so check from **My settings → NSE data → Check connection**, which also lists the tools found. `NSE_MCP_ENABLED=false` switches it off. Demo data never uses it.
+
 ### Automation and alerts
 - **Auto watch.** Three times a day (9:25, 11:30, 13:30) the app picks the best contracts for your saved budget. For each one it sets an entry price slightly below the market, with stop and target. It sends the list to Telegram, then an **"Entry now"** alert when a premium reaches its entry zone.
 - **Momentum scanner.** Every minute during market hours it watches near-the-money options. It alerts on unusual premium spikes that have real traded volume behind them, and explains the likely cause: stock news, market news or price action. A **9:20 opening report** summarises gaps and the biggest gainers.
@@ -229,6 +232,7 @@ All settings are environment variables. The full list is in `backend/.env.exampl
 | Variable | Default | Purpose |
 |---|---|---|
 | `AUTOWATCH_ENABLED` | `true` | Daily watch lists and entry alerts (each user switches it on in the app). |
+| `NSE_MCP_ENABLED` | `true` | Use NSE's official MCP servers for informational data (not used with demo data). |
 | `MARKET_WRAP_ENABLED` | `true` | Daily market wrap after the close (News tab and Telegram). |
 | `AUTOPILOT_ENABLED` | `true` | Daily autopilot engine (each user switches it on and sets each day's numbers). |
 | `AUTOPILOT_UNLOCK_TRADES` | `30` | Closed autopilot paper trades, in profit after charges, needed before real orders. |

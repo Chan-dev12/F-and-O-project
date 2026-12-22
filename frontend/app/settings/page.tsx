@@ -73,6 +73,7 @@ export default function MySettings() {
       <div className="grid-2">
         <div className="stack">
           <TimeSettings onSaved={() => { say("Time settings saved."); reload(); }} />
+          <NseCheck />
           <section className="panel">
             <h2>Angel One account</h2>
             <p className="small">
@@ -280,6 +281,44 @@ function RealOrders({ me, serverOn, save }: { me: any; serverOn: boolean; save: 
         <button className="btn primary" type="button" disabled={!changed || (needsWord && confirm !== "REAL")} onClick={() => save(on)}>Save</button>
         {changed && <button className="btn ghost" type="button" onClick={() => { setOn(!!me.orders_enabled); setConfirm(""); }}>Cancel</button>}
       </div>
+    </section>
+  );
+}
+
+
+/** Can the backend reach NSE's official MCP servers (read-only NSE data)? Shows the tools it found. */
+function NseCheck() {
+  const [st, setSt] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  async function check() {
+    setBusy(true); setErr("");
+    try { setSt(await api<any>("/nse/status")); } catch (e: any) { setErr(e.message); }
+    setBusy(false);
+  }
+  return (
+    <section className="panel">
+      <div className="panel-title">
+        <h2>NSE data (official)</h2>
+        <button type="button" className="btn ghost small" onClick={check} disabled={busy}>{busy ? "Checking…" : "Check connection"}</button>
+      </div>
+      <p className="small">
+        NSE&apos;s free MCP servers: end-of-day history, market breadth and corporate actions, plus a cash-market snapshot 1-3 minutes
+        behind. No F&amp;O data, and NSE allows it for information only, so the app uses it to fix price history for splits and
+        bonuses and for NSE-wide breadth in the market wrap. Trades never depend on it.
+      </p>
+      {err && <p className="error-text">{err}</p>}
+      {st && (
+        <>
+          <p className={st.reachable ? "up" : "down"}><b>{st.reachable ? "Connected" : "Not reachable from the server"}</b>{st.hint ? `: ${st.hint}` : ""}</p>
+          {Object.entries(st.servers || {}).map(([name, v]: any) => (
+            <details key={name} className="small">
+              <summary>{name}: {v.ok ? `${v.tools.length} tools, ${v.ms} ms` : v.error}</summary>
+              {v.ok && <ul>{v.tools.map((t: any) => <li key={t.name}><code>{t.name}</code>({t.inputs.join(", ")}){t.description ? ` · ${t.description}` : ""}</li>)}</ul>}
+            </details>
+          ))}
+        </>
+      )}
     </section>
   );
 }

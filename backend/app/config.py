@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     autowatch_enabled: bool = True  # morning watch list + "entry now" alerts for users who switch it on
     autopilot_enabled: bool = True  # daily autopilot (paper first) for users who switch it on
     market_wrap_enabled: bool = True  # daily market wrap after the close (News tab + Telegram)
+    nse_mcp_enabled: bool = True  # NSE's official MCP servers (read-only, informational use only)
     autopilot_unlock_trades: int = 30  # closed autopilot paper trades needed (with net profit) before real orders
     autopilot_last_entry: str = "14:30"  # no new autopilot entries after this time (IST)
     autopilot_order_minutes: int = 10  # an unfilled real entry order is cancelled after this long
