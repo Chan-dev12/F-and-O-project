@@ -128,6 +128,11 @@ def test_seed_lessons_and_weekly_report(client):
     assert len(weeks) >= 5
     prev = client.get("/reports/weekly", headers=H, params={"week_start": weeks[2]}).json()
     assert prev["trades"]["closed"] >= 1
+    allr = client.get("/reports/weekly", headers=H, params={"overall": "true"}).json()
+    assert allr["period"] == "overall" and allr["by_week"]
+    assert allr["trades"]["closed"] >= prev["trades"]["closed"] + rep["trades"]["closed"]
+    assert allr["trades"]["closed"] == sum(w["trades"] for w in allr["by_week"])
+    assert allr["week_start"] <= weeks[-1]
 
 
 def test_journal_trade_round_trip(client):
