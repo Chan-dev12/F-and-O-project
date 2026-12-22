@@ -792,3 +792,11 @@ h3 { font-size: 15.5px; font-weight: 600; }
 .wrap-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--brand); }
 .wrap-bar em { position: absolute; top: -3px; width: 2px; height: 12px; background: var(--text-2); }
 .check.inline { display: inline-flex; gap: 4px; align-items: center; }
+
+/* autopilot: why no trade yet */
+.ap-why { margin-top: 12px; padding: 12px 14px; border: 1px dashed var(--line, #d8d8d8); border-radius: 10px; }
+.ap-why h3 { margin: 0 0 6px; font-size: 0.95rem; }
+.ap-why ul { margin: 6px 0; padding-left: 18px; }
+.ap-why li { margin: 2px 0; }
+.ap-suggest { display: grid; gap: 6px; margin-top: 6px; }
+.ap-suggest-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }

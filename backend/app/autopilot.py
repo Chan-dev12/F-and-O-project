@@ -332,6 +332,10 @@ class Autopilot:
                     continue
                 chosen.append(it)
             names = []
+            info = {"slot": slot, "at": now.isoformat(timespec="minutes"), "symbols": res.get("symbols"),
+                    "examined": res.get("examined"), "fitting": res.get("fitting"), "recommended": len(res["items"]),
+                    "chosen": len(chosen), "blocked": res.get("blocked") or {}, "budget_rejects": res.get("budget_rejects") or {},
+                    "closest": res.get("closest"), "event_skips": skipped, "suggestions": []}
             for it in chosen:
                 c = AutopilotCall(user_id=uid, day=day, symbol=it["symbol"], underlying_key=it.get("underlying_key") or "",
                                   instrument_key=it["instrument_key"], label=it["label"], kind=it["kind"], strategy=it["strategy"],
@@ -356,7 +360,40 @@ class Autopilot:
                        (f"Nothing fits: the cheapest ({res['closest']['label']}) needs about {inr(res['closest']['need_capital'])}."
                         if res.get("closest") else "No contract fits today's numbers."))
                 self._event(db, uid, day, "plan", f"{slot}: nothing worth trading for {budget}. {why}", "warn")
-            return names
+            row.plan_info = info
+        if not names:
+            info["suggestions"] = self._suggest(C, p, plan, day)
+            with session_scope() as db:
+                row = self._today_plan(db, uid, day)
+                if row is not None:
+                    row.plan_info = info
+        return names
+
+    def _suggest(self, C, p: dict, plan: dict, day: date) -> list[dict]:
+        """Nothing qualified: would other settings find calls today? Tries a few nearby settings (paper-safe info only)."""
+        tries = [("hold", h) for h in (1, 2, 5) if h != plan["hold_days"]]
+        if plan["target_pct"] / plan["sl_pct"] > self.s.min_reward_risk + 0.05:
+            tries.append(("target", round(self.s.min_reward_risk * plan["sl_pct"], 2)))
+        out = []
+        for what, v in tries[:4]:
+            hold = v if what == "hold" else plan["hold_days"]
+            target = v if what == "target" else plan["target_pct"]
+            inp = {"capital": plan["capital"], "risk_pct": plan["sl_pct"], "target_r": target / plan["sl_pct"], "hold_days": hold,
+                   "tolerance_pct": 0, "allow_stocks": p["allow_stocks"], "allow_stock_options": p["allow_stock_options"],
+                   "allow_index_options": p["allow_index_options"],
+                   "universe": [x.strip().upper() for x in str(p.get("symbols") or "").split(",") if x.strip()]}
+            try:
+                res = find_picks(C.md, self.s, inp, day)
+            except Exception as exc:
+                log.info("autopilot suggestion %s=%s failed: %s", what, v, exc)
+                continue
+            if res["items"]:
+                best = res["items"][0]
+                out.append({"change": f"Hold up to {hold} day{'s' if hold > 1 else ''}" if what == "hold"
+                            else f"Target {target:g}% of capital ({self.s.min_reward_risk}x the stop loss)",
+                            "hold_days": hold, "target_pct": target, "calls": len(res["items"]),
+                            "best": best["label"], "chance": best["p_target"], "expected": best["expected"]})
+        return out
 
     # ------------------------------------------------------------------ 2-4. chart, AI review, guardrails, order
     def check_calls(self, uid: str, now: datetime, C, p: dict, plan: dict, force: bool = False) -> None:

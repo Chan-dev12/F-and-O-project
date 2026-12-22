@@ -359,3 +359,17 @@ def test_premium_jump_after_breakout_still_enters(client, ap, monkeypatch):
     monkeypatch.setattr(mod, "decide", lambda ch, d, t=None: ENTER)
     ap.run_user(_uid(), _now(10, 15), force=True)
     assert _rows(Trade), [c.note for c in _rows(AutopilotCall)]
+
+
+def test_nothing_found_says_why_and_suggests(client, ap):
+    from app.models import AutopilotDay
+
+    client.post("/autopilot/today", headers=H, json={"capital": 10000, "sl_pct": 2, "target_pct": 4, "hold_days": 3})
+    ap.run_user(_uid(), _now())
+    info = _rows(AutopilotDay)[0].plan_info
+    assert info["recommended"] == 0 and info["fitting"] > 0
+    assert sum(info["blocked"].values()) > 0, "every fitting contract has a reason"
+    assert isinstance(info["suggestions"], list)
+    st = client.get("/autopilot", headers=H).json()
+    assert st["today"]["plan_info"]["blocked"] == info["blocked"]
+
