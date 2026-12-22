@@ -100,3 +100,15 @@ def get_wrap_prefs(user: User = Depends(current_user)):
     with session_scope() as db:
         u = db.get(User, user.id)
         return {"telegram": u.wrap_telegram is not False, "linked": bool(u.telegram_chat_id)}
+
+
+@router.get("/nse/status", dependencies=auth)
+async def nse_status():
+    """Can this server reach NSE's official MCP servers? Lists their tools and inputs (takes a few seconds)."""
+    svc = services()
+    if svc.nse is None:
+        raise HTTPException(400, "NSE data is not set up on this server.")
+    if not svc.nse.enabled:
+        return {"enabled": False, "reachable": False, "servers": {},
+                "hint": "Switched off (demo data, or NSE_MCP_ENABLED=false)."}
+    return await run_in_threadpool(svc.nse.status)
