@@ -111,4 +111,8 @@ async def nse_status():
     if not svc.nse.enabled:
         return {"enabled": False, "reachable": False, "servers": {},
                 "hint": "Switched off (demo data, or NSE_MCP_ENABLED=false)."}
-    return await run_in_threadpool(svc.nse.status)
+    from ..engine.corporate import service as corporate
+
+    out = await run_in_threadpool(svc.nse.status)
+    out["corporate_fixes"] = [{"symbol": sym, **a} for sym, fixes in corporate().applied.items() for a in fixes]
+    return out
