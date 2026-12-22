@@ -792,3 +792,7 @@ h3 { font-size: 15.5px; font-weight: 600; }
 .wrap-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--brand); }
 .wrap-bar em { position: absolute; top: -3px; width: 2px; height: 12px; background: var(--text-2); }
 .check.inline { display: inline-flex; gap: 4px; align-items: center; }
+
+/* report: week links in the overall view */
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.linkish:hover { opacity: 0.75; }
