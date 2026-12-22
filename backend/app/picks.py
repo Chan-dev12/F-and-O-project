@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import secrets
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
@@ -97,10 +98,11 @@ def find_picks(md, s: Settings, inp: dict, today: date) -> dict:
                 pass
             break
         for f in fits:
-            f["_walls"] = walls
+            f["_walls"], f["_spot"] = walls, br.spot
         return br, fits, target_odds(fits, candles, br.spot, fi.hold_days, today, s.risk_free_rate)
 
     rows, closest, examined, fitting, skipped = [], [], 0, 0, []
+    budget_rejects: Counter = Counter()  # why contracts didn't fit the capital and max loss at all
     with ThreadPoolExecutor(max_workers=max(1, min(s.prepare_workers, len(keys) or 1))) as pool:
         futs = {sym: pool.submit(load, sym) for sym in symbols if sym in keys}
         for sym, fut in futs.items():
@@ -112,6 +114,7 @@ def find_picks(md, s: Settings, inp: dict, today: date) -> dict:
                 continue
             examined += br.examined
             fitting += len(fits)
+            budget_rejects.update(br.rejects)
             if br.closest:
                 closest.append(br.closest)
             for f in fits:
@@ -123,6 +126,9 @@ def find_picks(md, s: Settings, inp: dict, today: date) -> dict:
     rows.sort(key=lambda r: (-r[2]["p_target"], -r[2]["exp_pnl_lot"]))
     exit_by = add_trading_days(today, fi.hold_days)
     good, poor, per = [], [], {}
+    blocked: Counter = Counter()  # why fitting contracts were not recommended
+    if len(rows) > CHARGE_CHECKS:
+        blocked["lower chance (not checked)"] = len(rows) - CHARGE_CHECKS
     cache: dict[tuple, float] = {}
 
     def charge(key: str, qty: int, px: float, side: str) -> float:
@@ -141,6 +147,7 @@ def find_picks(md, s: Settings, inp: dict, today: date) -> dict:
         entry, stop, target = float(f["entry_price"]), float(f["stop"]), float(f["target"])
         lots = worst_case_lots(f["kind"], entry, lot, lots, fi.capital, s)
         if lots < 1:
+            blocked["worst case over the limit"] += 1
             if len(poor) < 8:
                 poor.append({"id": secrets.token_urlsafe(8), "symbol": sym, "instrument_key": f["instrument_key"],
                              "label": f.get("label") or f["trading_symbol"], "kind": f["kind"], "cost": round(entry * lot, 0),
@@ -154,7 +161,7 @@ def find_picks(md, s: Settings, inp: dict, today: date) -> dict:
         ev = gross - charges
         pick = {
             "id": secrets.token_urlsafe(8), "symbol": sym, "instrument_key": f["instrument_key"],
-            "underlying_key": f.get("underlying_key") or keys.get(sym, ""),
+            "underlying_key": f.get("underlying_key") or keys.get(sym, ""), "spot": f.get("_spot"),
             "call_wall": (f.get("_walls") or {}).get("call_wall"), "put_wall": (f.get("_walls") or {}).get("put_wall"),
             "label": f.get("label") or f["trading_symbol"], "trading_symbol": f["trading_symbol"], "kind": f["kind"],
             "strategy": STRATEGY[f["kind"]], "strike": f.get("strike"), "expiry": str(f.get("expiry"))[:10] if f.get("expiry") else None,
@@ -170,11 +177,15 @@ def find_picks(md, s: Settings, inp: dict, today: date) -> dict:
             if per.get(sym, 0) < PER_SYMBOL and len(good) < MAX_PICKS:
                 per[sym] = per.get(sym, 0) + 1
                 good.append(pick)
-        elif len(poor) < 8:
+            continue
+        blocked["under the minimum chance" if o["p_target"] < MIN_CHANCE else
+                "charges eat the profit" if gross > 0 else "loses money on average"] += 1
+        if len(poor) < 8:
             poor.append({**pick, "why_not": _why_not(o["p_target"], ev, charges, gross)})
 
     near = min(closest, key=lambda m: m["risk_per_lot"]) if closest else None
     out = {"items": good, "not_worth": poor, "examined": examined, "fitting": fitting, "symbols": len(symbols),
+           "blocked": dict(blocked.most_common()), "budget_rejects": dict(budget_rejects.most_common(5)),
            "skipped": skipped, "hold_days": fi.hold_days, "target_r": fi.target_r, "min_chance": MIN_CHANCE,
            "closest": None}
     if not good and near:

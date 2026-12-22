@@ -7,7 +7,12 @@ import { clock, pct, price, rupees, when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
 
 type Day = { date: string; capital: number; sl_pct: number; target_pct: number; hold_days: number; max_loss: number;
-  target_rupees: number; target_r: number; planned_slots: string[] };
+  target_rupees: number; target_r: number; planned_slots: string[]; plan_info?: PlanInfo | null };
+type PlanInfo = {
+  slot: string; at: string; symbols?: number; examined?: number; fitting?: number; recommended: number; chosen: number;
+  blocked: Record<string, number>; budget_rejects: Record<string, number>; event_skips?: string[];
+  suggestions: { change: string; hold_days: number; target_pct: number; calls: number; best: string; chance: number; expected: number }[];
+};
 type Call = {
   id: string; symbol: string; label: string; kind: string; direction: number; qty: number; lots: number; lot_size: number;
   entry: number; stop: number; target: number; p_target: number; expected: number; charges: number; max_loss: number; cost: number;
@@ -179,6 +184,9 @@ export default function Autopilot() {
             <div className="ap-calls">
               {st.calls.map((c) => <CallCard key={c.id} c={c} />)}
             </div>
+            {st.today && <WhyNoTrade st={st} busy={!!busy}
+              apply={(hold: number, target: number) => act("today", () => post<State>("/autopilot/today", {
+                capital: st.today!.capital, sl_pct: st.today!.sl_pct, target_pct: target, hold_days: hold }))} />}
           </section>
 
           {st.open_trades.length > 0 && (
@@ -301,6 +309,62 @@ export default function Autopilot() {
     </>
   );
 }
+
+/** Why the autopilot has no trade yet: what the last pick looked at, why each contract was turned down, and settings that would work. */
+function WhyNoTrade({ st, busy, apply }: { st: State; busy: boolean; apply: (hold: number, target: number) => void }) {
+  const d = st.today!, info = d.plan_info;
+  const entered = st.calls.some((c) => ["entered", "ordered"].includes(c.status)) || st.open_trades.length > 0;
+  if (entered || !info) return null;
+  const reasons = Object.entries(info.blocked || {});
+  const budget = Object.entries(info.budget_rejects || {});
+  const waiting = st.calls.filter((c) => c.status === "watching");
+  const skipped = st.calls.filter((c) => ["skipped", "expired", "failed"].includes(c.status));
+  return (
+    <div className="ap-why" aria-label="Why no trade yet">
+      <h3>Why no trade yet</h3>
+      <p className="small">
+        Last pick at {info.slot}: {info.symbols ?? "?"} symbols, {info.examined ?? "?"} contracts checked,
+        {" "}{info.fitting ?? 0} fit {rupees(d.capital)} with a {rupees(d.max_loss)} stop loss, <b>{info.recommended}</b> passed the safety checks
+        {info.chosen ? `, ${info.chosen} on the watch list` : ""}.
+      </p>
+      {info.recommended === 0 && reasons.length > 0 && (
+        <ul className="small">
+          {reasons.map(([k, n]) => <li key={k}><b>{n}</b> {WHY[k] || k}</li>)}
+        </ul>
+      )}
+      {info.fitting === 0 && budget.length > 0 && (
+        <ul className="small">{budget.map(([k, n]) => <li key={k}><b>{n}</b> {k}</li>)}</ul>
+      )}
+      {waiting.length > 0 && <p className="small">{waiting.length} call{waiting.length > 1 ? "s are" : " is"} waiting for the chart to confirm an entry (see each card&apos;s note).</p>}
+      {skipped.length > 0 && <p className="small">{skipped.length} call{skipped.length > 1 ? "s were" : " was"} dropped: {skipped.map((c) => c.note).filter(Boolean)[0]}</p>}
+      {info.suggestions?.length > 0 && (
+        <>
+          <p className="small">With different numbers, today&apos;s market has calls that pass:</p>
+          <div className="ap-suggest">
+            {info.suggestions.map((g) => (
+              <div key={g.change} className="ap-suggest-row">
+                <span><b>{g.change}</b>: {g.calls} call{g.calls > 1 ? "s" : ""}, best {g.best} ({pct(g.chance)} chance, {rupees(g.expected)} expected)</span>
+                <button className="btn ghost small" type="button" disabled={busy} onClick={() => apply(g.hold_days, g.target_pct)}>Use this</button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      {info.recommended === 0 && !info.suggestions?.length && (
+        <p className="small">Nothing nearby passes either. A larger capital or a wider stop loss lets more contracts fit; otherwise the autopilot is right to sit out today.</p>
+      )}
+      {st.settings.mode === "real" && !st.real.ready && <p className="small">Real orders: {st.real.reason}</p>}
+    </div>
+  );
+}
+
+const WHY: Record<string, string> = {
+  "under the minimum chance": "had under a 25% chance of reaching the target before the stop",
+  "charges eat the profit": "would make money on average, but brokerage and taxes eat it",
+  "loses money on average": "lose money on average (target too far for the time you allow)",
+  "worst case over the limit": "could lose more than 5% of capital in a gap, even with 1 lot",
+  "lower chance (not checked)": "lower-chance contracts were not checked",
+};
 
 /** Says plainly when the engine could not have been trading: off, not set today, or a server that was asleep. */
 function EngineHealth({ st }: { st: State }) {
