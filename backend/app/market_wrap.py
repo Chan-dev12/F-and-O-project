@@ -132,7 +132,7 @@ def bias_from(odds: dict, trend: str | None, pcr: float | None) -> str:
         else "mildly bearish" if score <= -0.6 else "neutral"
 
 
-def gather(md, s: Settings, now: datetime, broker_kind: str = "demo") -> dict:
+def gather(md, s: Settings, now: datetime, broker_kind: str = "demo", nse=None) -> dict:
     """Every fact the wrap uses. Each part is optional: a missing feed leaves its section out, never the wrap."""
     out: dict = {"as_of": now.isoformat(timespec="minutes"), "indices": {}, "movers": [], "sectors": {}}
     syms = list(dict.fromkeys(["NIFTY", "BANKNIFTY", "FINNIFTY"] + s.universe_list))
@@ -206,6 +206,11 @@ def gather(md, s: Settings, now: datetime, broker_kind: str = "demo") -> dict:
                 out["oi"] = {k: oi.get(k) for k in ("expiry", "pcr", "max_pain", "call_wall", "put_wall", "reading")}
         except Exception as exc:
             log.info("wrap: OI failed: %s", exc)
+    n_day = date.fromisoformat(n["day"]) if n else now.date()
+    try:
+        out["nse"] = nse_market(nse, n_day, live_ok=n_day == now.date())
+    except Exception as exc:
+        log.info("wrap: NSE data failed: %s", exc)
     out["bias"] = bias_from(out.get("odds") or {}, out.get("trend"), (out.get("oi") or {}).get("pcr"))
     try:
         from .news import news_rows
@@ -222,6 +227,105 @@ def gather(md, s: Settings, now: datetime, broker_kind: str = "demo") -> dict:
                                              .order_by(CalendarEvent.date)).all()
                          if e.kind != "expiry" or e.symbol in ("*", "NIFTY", "BANKNIFTY")][:8]
     return out
+
+
+# ------------------------------------------------------------------ NSE-wide breadth and movers (NSE's MCP servers)
+def _find(obj, names: tuple[str, ...], depth: int = 0):
+    """First value under any of `names` (case and _ insensitive) anywhere in a nested reply."""
+    if depth > 5:
+        return None
+    want = {n.lower().replace("_", "") for n in names}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).lower().replace("_", "") in want and not isinstance(v, (dict, list)):
+                return v
+        for v in obj.values():
+            hit = _find(v, names, depth + 1)
+            if hit is not None:
+                return hit
+    elif isinstance(obj, list):
+        for v in obj[:3]:
+            hit = _find(v, names, depth + 1)
+            if hit is not None:
+                return hit
+    return None
+
+
+def _num(v):
+    try:
+        return float(str(v).replace(",", "").replace("%", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _dated_for(obj, day: date) -> bool:
+    """False only when the reply names a different trading day: yesterday's numbers are never shown as today's."""
+    v = _find(obj, ("date", "trade_date", "trading_date", "as_of", "asof", "timestamp", "bhavdate"))
+    text = str(v or "").strip()
+    d = None
+    for cand in (text, text[:11], text[:10]):  # "18-Dec-2026", "2026-12-18T15:30:00"...
+        for fmt in ("%d-%b-%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d %b %Y", "%Y%m%d"):
+            try:
+                d = datetime.strptime(cand, fmt).date()
+                break
+            except ValueError:
+                continue
+        if d:
+            break
+    return d is None or d == day
+
+
+def _breadth(obj) -> dict | None:
+    adv = _num(_find(obj, ("advances", "advance", "adv", "advancers", "up")))
+    dec = _num(_find(obj, ("declines", "decline", "dec", "decliners", "down")))
+    if adv is None or dec is None or adv + dec <= 0:
+        return None
+    unch = _num(_find(obj, ("unchanged", "unch", "flat")))
+    return {"up": int(adv), "down": int(dec), "unchanged": int(unch) if unch is not None else None}
+
+
+def _movers(obj, n: int = 5) -> list[dict]:
+    rows = obj if isinstance(obj, list) else next((v for v in (obj or {}).values() if isinstance(v, list)), []) \
+        if isinstance(obj, dict) else []
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        sym = _find(r, ("symbol", "sym", "ticker", "tradingsymbol"))
+        pct = _num(_find(r, ("pChange", "perChange", "percent_change", "pct_change", "change_pct", "changePercent", "netChange%", "pctchange")))
+        px = _num(_find(r, ("ltp", "lastPrice", "last_price", "close", "closePrice", "close_price")))
+        if sym and pct is not None:
+            out.append({"symbol": str(sym), "change_pct": round(pct, 2), "price": px})
+    return out[:n]
+
+
+def nse_market(nse, day: date, live_ok: bool) -> dict | None:
+    """Breadth and top movers for the whole NSE: end-of-day data for `day` if published yet, else the live snapshot
+    (whose values at 15:40 are the close). Informational only, as NSE's terms require."""
+    if nse is None or not getattr(nse, "enabled", False):
+        return None
+    out: dict = {}
+    eod = nse.call("bhavcopy", "get_market_breadth", date=day)
+    if eod is not None and _dated_for(eod, day) and _breadth(eod):
+        out["breadth"], out["breadth_source"] = _breadth(eod), "NSE end-of-day"
+    if live_ok and "breadth" not in out:
+        live = nse.call("live", "cm_get_live_market_data", index="NIFTY 500")
+        if live is not None and _breadth(live):
+            out["breadth"], out["breadth_source"] = _breadth(live), "NSE live (Nifty 500, 1-3 min delayed)"
+    for side in ("gainers", "losers"):
+        rows = nse.call("live", f"nse_get_{side}", n=5) if live_ok else None
+        src = "NSE live"
+        if not rows:
+            rows = nse.call("bhavcopy", "get_top_movers", date=day, n=5, side=side)
+            src = "NSE end-of-day"
+            if rows is not None and not _dated_for(rows, day):
+                rows = None
+        m = _movers(rows) if rows else []
+        if side == "losers":
+            m = [x for x in m if x["change_pct"] < 0]
+        if m:
+            out[side], out["movers_source"] = m, src
+    return out or None
 
 
 # ------------------------------------------------------------------ words
@@ -260,8 +364,11 @@ def rules_text(f: dict) -> dict:
             f"{n['close']:,.2f}, {_fmt_pct(n['change_pct'])} ({n['change']:+,.2f} points), "
             f"{'near the high' if n['close_in_range'] > 0.66 else 'near the low' if n['close_in_range'] < 0.34 else 'mid-range'} of the day.")
     ups, downs = [], []
+    nb = (f.get("nse") or {}).get("breadth")
     b = f.get("breadth")
-    if b:
+    if nb:
+        (ups if nb["up"] >= nb["down"] else downs).append(f"Across NSE, {nb['up']:,} stocks rose and {nb['down']:,} fell.")
+    elif b:
         (ups if b["up"] >= b["down"] else downs).append(f"{b['up']} of {b['of']} tracked stocks rose and {b['down']} fell.")
     sect = list((f.get("sectors") or {}).items())
     if sect:
@@ -320,6 +427,9 @@ def telegram_text(day: str, final: bool, f: dict, t: dict) -> str:
     tape = [f"{v['name']} {v['close']:,.2f} {_fmt_pct(v['change_pct'])}" for v in f["indices"].values()]
     if f.get("vix"):
         tape.append(f"VIX {f['vix']['close']} {_fmt_pct(f['vix']['change_pct'])}")
+    nb = (f.get("nse") or {}).get("breadth")
+    if nb:
+        tape.append(f"NSE {nb['up']:,} up / {nb['down']:,} down")
     lines += [" · ".join(tape), "", t["headline"], "", t["what_happened"]]
     if t["drivers_up"]:
         lines += ["", "Pushed it up:"] + [f"▲ {x}" for x in t["drivers_up"]]
@@ -334,8 +444,9 @@ def telegram_text(day: str, final: bool, f: dict, t: dict) -> str:
 
 # ------------------------------------------------------------------ service
 class MarketWrapService:
-    def __init__(self, settings: Settings, md, pool=None, telegram=None, broker_kind: str = "demo", clock=now_ist):
+    def __init__(self, settings: Settings, md, pool=None, telegram=None, broker_kind: str = "demo", clock=now_ist, nse=None):
         self.s, self.md, self.pool, self.tg, self.kind, self.clock = settings, md, pool, telegram, broker_kind, clock
+        self.nse = nse  # NSE's MCP servers: NSE-wide breadth and movers when reachable
         self.last_error: str | None = None
         self._done_day: date | None = None  # today's final wrap is built: no more database checks today
         self._lock = threading.Lock()
@@ -377,7 +488,7 @@ class MarketWrapService:
     def generate(self, now: datetime | None = None, send: bool = False) -> dict:
         now = (now or self.clock()).astimezone(IST)
         with self._lock:
-            facts = gather(self.md, self.s, now, self.kind)
+            facts = gather(self.md, self.s, now, self.kind, self.nse)
             n = facts["indices"].get("NIFTY") or next(iter(facts["indices"].values()), None)
             day = date.fromisoformat(n["day"]) if n else now.date()
             final = (now.hour, now.minute) >= (15, 30) or day < now.date()
