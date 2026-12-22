@@ -134,7 +134,7 @@ def init_services() -> AppServices:
     _svc.nse = NseData(enabled=s.nse_mcp_enabled and s.data_mode != "demo")
     from .market_wrap import MarketWrapService
 
-    _svc.wrap = MarketWrapService(s, md, brains.pool, tg, s.data_mode)
+    _svc.wrap = MarketWrapService(s, md, brains.pool, tg, s.data_mode, nse=_svc.nse)
     if s.market_wrap_enabled:
         _svc.wrap.start()
     if s.news_enabled:
