@@ -382,6 +382,7 @@ class AutopilotCall(Base):
     max_loss: Mapped[float] = mapped_column(Float, default=0.0)
     cost: Mapped[float] = mapped_column(Float, default=0.0)
     move_to_target_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pick_spot: Mapped[float | None] = mapped_column(Float, nullable=True)  # the stock/index price when picked
     expiry: Mapped[str | None] = mapped_column(String(10), nullable=True)
     dte: Mapped[int | None] = mapped_column(Integer, nullable=True)
     hold_days: Mapped[int] = mapped_column(Integer, default=3)

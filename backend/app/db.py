@@ -72,6 +72,9 @@ def init_db() -> None:
             conn.execute(text("ALTER TABLE users ADD COLUMN autopilot JSON"))
         if "wrap_telegram" not in ucols:
             conn.execute(text("ALTER TABLE users ADD COLUMN wrap_telegram BOOLEAN DEFAULT TRUE"))
+        ccols = {c["name"] for c in insp.get_columns("autopilot_calls")}
+        if "pick_spot" not in ccols:
+            conn.execute(text("ALTER TABLE autopilot_calls ADD COLUMN pick_spot FLOAT"))
         tcols = {c["name"] for c in insp.get_columns("trades")}
         if "time_stop_at" not in tcols:
             conn.execute(text("ALTER TABLE trades ADD COLUMN time_stop_at TIMESTAMP WITH TIME ZONE"

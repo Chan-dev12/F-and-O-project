@@ -322,3 +322,40 @@ def test_position_already_closed_at_broker(client, ap, monkeypatch):
     t = _rows(Trade, id=t.id)[0]
     assert t.status == "closed" and t.exit_reason == "closed at broker"
     assert broker.placed[-1].side == "BUY", "never sells what is not held"
+
+
+def test_late_entry_judged_by_the_underlying_not_the_premium(client, ap, monkeypatch):
+    import app.autopilot as mod
+    from app.db import session_scope
+    from app.models import AutopilotCall, Trade
+
+    client.post("/autopilot/today", headers=H, json=TODAY)
+    monkeypatch.setattr(mod, "decide", lambda ch, d, t=None: {"action": "WAIT", "setup": None, "reasons": ["x"],
+                                                             "waiting_for": "y", "invalidation": None})
+    ap.run_user(_uid(), _now())
+    with session_scope() as db:  # pretend every stock/index already ran most of the way to the target since the pick
+        for c in db.query(AutopilotCall).all():
+            assert c.pick_spot, "the pick remembers the stock/index price"
+            c.pick_spot = c.pick_spot / (1 + c.direction * abs(c.move_to_target_pct) / 100 * 0.8)
+    monkeypatch.setattr(mod, "decide", lambda ch, d, t=None: ENTER)
+    ap.run_user(_uid(), _now(10, 15), force=True)
+    assert not _rows(Trade)
+    assert all("too late to chase" in c.note for c in _rows(AutopilotCall))
+
+
+def test_premium_jump_after_breakout_still_enters(client, ap, monkeypatch):
+    """Option premiums jump 5-10% on a breakout bar while the stock barely moves: that is the entry, not a reason to wait."""
+    import app.autopilot as mod
+    from app.models import AutopilotCall, Trade
+
+    client.post("/autopilot/today", headers=H, json=TODAY)
+    monkeypatch.setattr(mod, "decide", lambda ch, d, t=None: {"action": "WAIT", "setup": None, "reasons": ["x"],
+                                                             "waiting_for": "y", "invalidation": None})
+    ap.run_user(_uid(), _now())
+    entries = {c.instrument_key: c.entry for c in _rows(AutopilotCall)}
+    real_prices = ap._prices
+    monkeypatch.setattr(ap, "_prices", lambda C_, keys: {**real_prices(C_, keys),
+                                                         **{k: entries[k] * 1.08 for k in keys if k in entries}})
+    monkeypatch.setattr(mod, "decide", lambda ch, d, t=None: ENTER)
+    ap.run_user(_uid(), _now(10, 15), force=True)
+    assert _rows(Trade), [c.note for c in _rows(AutopilotCall)]
