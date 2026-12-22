@@ -52,7 +52,8 @@ DEFAULTS = {"on": False, "mode": "paper", "paused": False, "max_trades_per_day":
             "real_unlocked_at": None}
 PLAN_SLOTS = ("09:30", "11:30", "13:30")
 MAX_CALLS = 5          # calls watched at once
-RUN_UP_PCT = 5.0       # price ran up this much since the pick: wait for it to come back
+RUN_UP_SHARE = 0.5     # the stock/index already covered this share of the move the target needs: too late
+RUN_UP_PCT = 15.0      # fallback when the pick's spot price is unknown: the contract's own price ran up this much
 EXIT_ORDER_MINUTES = 3  # an unfilled exit order is re-priced after this long
 STOP_GRACE_MINUTES = 2  # stop touched but the GTT did not fire: sell after this long
 EVENT_KINDS = {"results", "rbi", "fed", "budget"}
@@ -393,6 +394,8 @@ class Autopilot:
                     continue
                 if ch.get("ok") and ch["bar_ts"] == c.checked_bar and not force:
                     continue  # already decided on this bar
+                if ch.get("ok") and c.pick_spot is None:
+                    c.pick_spot = ch["price"]  # where the stock/index stood at the pick: "too late?" is judged from here
                 target_level = ch["price"] * (1 + c.move_to_target_pct / 100) if ch.get("ok") and c.move_to_target_pct else None
                 dec = decide(ch, c.direction, target_level)
                 c.chart, c.checked_bar, c.updated_at = chart_summary(ch, dec), ch.get("bar_ts"), utcnow()
@@ -453,7 +456,17 @@ class Autopilot:
         if not px:
             c.note = "Chart says enter, but there is no live price for the contract right now."
             return False
-        if px > c.entry * (1 + RUN_UP_PCT / 100):
+        # Too late? Judge by the stock or index, not the option's premium (which swings several % in minutes and is
+        # always higher after a breakout): skip only if the underlying already covered half the move the target needs.
+        spot = ch.get("price")
+        if c.pick_spot and spot and c.move_to_target_pct:
+            moved = (spot / c.pick_spot - 1) * 100 * c.direction
+            need = abs(c.move_to_target_pct)
+            if moved >= RUN_UP_SHARE * need:
+                c.note = (f"Chart says enter, but {c.symbol} already moved {moved:.2f}% since the pick, "
+                          f"{moved / need * 100:.0f}% of the {need:.2f}% the target needed: too late to chase.")
+                return False
+        elif px > c.entry * (1 + RUN_UP_PCT / 100):
             c.note = (f"Chart says enter, but the price ran up {(px / c.entry - 1) * 100:.1f}% since the pick "
                       f"({c.entry:g} -> {px:g}): waiting for it to come back.")
             return False
