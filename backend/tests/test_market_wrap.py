@@ -137,3 +137,62 @@ def test_api(client, svc, monkeypatch):
     assert client.put("/news/wrap/prefs", headers=H, json={"telegram": False}).json() == {"telegram": False}
     assert client.get("/news/wrap/prefs", headers=H).json()["telegram"] is False
     client.put("/news/wrap/prefs", headers=H, json={"telegram": True})
+
+
+# ---------------------------------------------------------------- NSE-wide breadth and movers
+class FakeNse:
+    enabled = True
+
+    def __init__(self, replies):
+        self.replies, self.calls = replies, []
+
+    def call(self, server, tool, **kw):
+        self.calls.append((server, tool))
+        return self.replies.get((server, tool))
+
+
+def test_nse_breadth_and_movers_for_today():
+    from datetime import date
+
+    from app.market_wrap import nse_market
+
+    day = date(2026, 12, 18)
+    nse = FakeNse({
+        ("bhavcopy", "get_market_breadth"): {"date": "17-Dec-2026", "advances": 900, "declines": 1100},  # yesterday's
+        ("live", "cm_get_live_market_data"): {"name": "NIFTY 500", "advance": {"advances": "312", "declines": "181", "unchanged": "7"}},
+        ("live", "nse_get_gainers"): {"data": [{"symbol": "TATAMOTORS", "pChange": "4.21", "lastPrice": "812.5"},
+                                               {"symbol": "INFY", "pChange": 2.1, "lastPrice": 1900}]},
+        ("live", "nse_get_losers"): [{"symbol": "ITC", "perChange": -2.4, "ltp": 401}],
+    })
+    out = nse_market(nse, day, live_ok=True)
+    assert out["breadth"] == {"up": 312, "down": 181, "unchanged": 7}, "yesterday's end-of-day breadth is not used for today"
+    assert "live" in out["breadth_source"]
+    assert out["gainers"][0] == {"symbol": "TATAMOTORS", "change_pct": 4.21, "price": 812.5}
+    assert out["losers"] == [{"symbol": "ITC", "change_pct": -2.4, "price": 401.0}]
+
+
+def test_nse_end_of_day_preferred_and_unreachable_is_fine():
+    from datetime import date
+
+    from app.market_wrap import nse_market, rules_text
+
+    day = date(2026, 12, 18)
+    nse = FakeNse({("bhavcopy", "get_market_breadth"): {"date": "2026-12-18", "advances": 1500, "declines": 600}})
+    out = nse_market(nse, day, live_ok=False)
+    assert out["breadth"]["up"] == 1500 and out["breadth_source"] == "NSE end-of-day"
+    assert all(s == "bhavcopy" for s, _ in nse.calls), "an older day never asks the live snapshot"
+    assert nse_market(FakeNse({}), day, live_ok=True) is None
+    assert nse_market(None, day, live_ok=True) is None
+    f = {"indices": {"NIFTY": {"name": "Nifty", "change_pct": 0.5, "gap_pct": 0.1, "high_at": "14:00", "low_at": "09:30",
+                               "close": 26000.0, "change": 130.0, "close_in_range": 0.8}},
+         "nse": out, "breadth": {"up": 6, "down": 4, "of": 10}}
+    assert "Across NSE, 1,500 stocks rose and 600 fell." in rules_text(f)["drivers_up"]
+
+
+def test_wrap_includes_nse_when_reachable(svc, monkeypatch):
+    monkeypatch.setattr(svc, "nse", FakeNse({("bhavcopy", "get_market_breadth"): {"advances": 1400, "declines": 700}}))
+    w = svc.generate(CLOSE)
+    assert w["facts"]["nse"]["breadth"]["up"] == 1400
+    from app.market_wrap import telegram_text
+
+    assert "NSE 1,400 up / 700 down" in telegram_text(w["day"], w["final"], w["facts"], w["text"])

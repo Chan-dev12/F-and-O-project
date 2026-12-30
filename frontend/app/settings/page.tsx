@@ -311,6 +311,9 @@ function NseCheck() {
       {st && (
         <>
           <p className={st.reachable ? "up" : "down"}><b>{st.reachable ? "Connected" : "Not reachable from the server"}</b>{st.hint ? `: ${st.hint}` : ""}</p>
+          {st.corporate_fixes?.length > 0 && (
+            <p className="small">Price history fixed for splits and bonuses: {st.corporate_fixes.map((f: any) => `${f.symbol} ${f.text} (ex ${f.ex_date})`).join(" · ")}</p>
+          )}
           {Object.entries(st.servers || {}).map(([name, v]: any) => (
             <details key={name} className="small">
               <summary>{name}: {v.ok ? `${v.tools.length} tools, ${v.ms} ms` : v.error}</summary>

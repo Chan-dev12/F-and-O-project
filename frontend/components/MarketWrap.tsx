@@ -68,7 +68,9 @@ export default function MarketWrap() {
               <div key={k}><span>{v.name}</span><b className="num">{price(v.close)}</b><span className={`num ${tone(v.change_pct)}`}>{sgn(v.change_pct)} ({v.change > 0 ? "+" : ""}{v.change?.toFixed(0)})</span></div>
             ))}
             {f.vix && <div><span>India VIX</span><b className="num">{f.vix.close}</b><span className={`num ${tone(-f.vix.change_pct)}`}>{sgn(f.vix.change_pct)}</span></div>}
-            {f.breadth && <div><span>Stocks up / down</span><b className="num">{f.breadth.up} / {f.breadth.down}</b><span>of {f.breadth.of} tracked</span></div>}
+            {f.nse?.breadth ? (
+              <div><span>NSE stocks up / down</span><b className="num">{f.nse.breadth.up.toLocaleString("en-IN")} / {f.nse.breadth.down.toLocaleString("en-IN")}</b><span>{f.nse.breadth_source}</span></div>
+            ) : f.breadth && <div><span>Stocks up / down</span><b className="num">{f.breadth.up} / {f.breadth.down}</b><span>of {f.breadth.of} tracked</span></div>}
           </div>
 
           <h3 className="wrap-headline">{t.headline}</h3>
@@ -90,6 +92,14 @@ export default function MarketWrap() {
               <b>Sectors:</b> {Object.entries(f.sectors).map(([k, v]: any) => <span key={k} className={tone(v)}>{k} {sgn(v)} </span>)}
               {f.gainers?.length > 0 && <> · <b>Top:</b> {f.gainers.map((g: any) => `${g.symbol} ${sgn(g.change_pct)}`).join(", ")}</>}
               {f.losers?.length > 0 && <> · <b>Bottom:</b> {f.losers.map((g: any) => `${g.symbol} ${sgn(g.change_pct)}`).join(", ")}</>}
+            </p>
+          )}
+
+          {(f.nse?.gainers?.length > 0 || f.nse?.losers?.length > 0) && (
+            <p className="small">
+              <b>Across NSE</b> ({f.nse.movers_source}):{" "}
+              {f.nse.gainers?.length > 0 && <>top <span className="up">{f.nse.gainers.map((g: any) => `${g.symbol} ${sgn(g.change_pct)}`).join(", ")}</span></>}
+              {f.nse.losers?.length > 0 && <> · bottom <span className="down">{f.nse.losers.map((g: any) => `${g.symbol} ${sgn(g.change_pct)}`).join(", ")}</span></>}
             </p>
           )}
 

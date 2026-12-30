@@ -32,6 +32,7 @@ import ijson
 import pandas as pd
 
 from ..config import Settings
+from ..engine.corporate import fix_daily
 from ..engine.pricing import bs_greeks, implied_vol
 from .base import market_open, IST, ChainSnapshot, Contract, OptionQuote, now_ist, today_ist
 from .broker import BrokerHolding, BrokerPosition, Funds, OrderLeg, OrderResult
@@ -371,7 +372,7 @@ class AngelOneClient:
         hit = _CANDLES.get(key)
         if hit is not None:
             return hit.copy()
-        df = self._daily_candles(instrument_key, years)
+        df = fix_daily(symbol, self._daily_candles(instrument_key, years))  # splits and bonuses, from NSE
         if len(df):
             if len(_CANDLES) > 400:
                 _CANDLES.clear()

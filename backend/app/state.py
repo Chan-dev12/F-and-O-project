@@ -132,9 +132,12 @@ def init_services() -> AppServices:
     from .market.nse_mcp import NseData
 
     _svc.nse = NseData(enabled=s.nse_mcp_enabled and s.data_mode != "demo")
+    from .engine import corporate
+
+    corporate.configure(_svc.nse)  # daily candles get splits and bonuses fixed (before the warm-up fetches any)
     from .market_wrap import MarketWrapService
 
-    _svc.wrap = MarketWrapService(s, md, brains.pool, tg, s.data_mode)
+    _svc.wrap = MarketWrapService(s, md, brains.pool, tg, s.data_mode, nse=_svc.nse)
     if s.market_wrap_enabled:
         _svc.wrap.start()
     if s.news_enabled:

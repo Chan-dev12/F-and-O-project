@@ -27,6 +27,7 @@ import ijson
 import pandas as pd
 
 from ..config import Settings
+from ..engine.corporate import fix_daily
 from .base import IST, ChainSnapshot, Contract, OptionQuote, now_ist, today_ist
 
 log = logging.getLogger(__name__)
@@ -229,7 +230,7 @@ class UpstoxClient:
     def daily_candles(self, instrument_key: str, years: int, symbol: str = "") -> pd.DataFrame:
         to_d = today_ist()
         from_d = to_d - timedelta(days=int(365.25 * min(years, 10)))
-        return self._candles(instrument_key, "days", 1, to_d, from_d)
+        return fix_daily(symbol, self._candles(instrument_key, "days", 1, to_d, from_d))  # splits and bonuses, from NSE
 
     def intraday_candles(self, instrument_key: str, start: datetime, end: datetime) -> pd.DataFrame:
         start_d = start.astimezone(IST).date()
