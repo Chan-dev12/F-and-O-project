@@ -352,6 +352,7 @@ class AutopilotDay(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     planned_slots: Mapped[list] = mapped_column(JSON, default=list)  # e.g. ["09:30", "11:30"]
+    plan_info: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # last pick: why calls were or weren't found
 
 
 class AutopilotCall(Base):

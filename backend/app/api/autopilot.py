@@ -57,7 +57,7 @@ def _day(d: AutopilotDay | None) -> dict | None:
         return None
     return {"date": d.day.isoformat(), "capital": d.capital, "sl_pct": d.sl_pct, "target_pct": d.target_pct, "hold_days": d.hold_days,
             "max_loss": round(d.capital * d.sl_pct / 100, 0), "target_rupees": round(d.capital * d.target_pct / 100, 0),
-            "target_r": round(d.target_pct / d.sl_pct, 2), "planned_slots": d.planned_slots or []}
+            "target_r": round(d.target_pct / d.sl_pct, 2), "planned_slots": d.planned_slots or [], "plan_info": d.plan_info}
 
 
 def _state(db: Session, user: User) -> dict:
