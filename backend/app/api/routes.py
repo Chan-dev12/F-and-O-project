@@ -432,10 +432,12 @@ def patch_lesson(lesson_id: str, body: LessonPatch, db: Session = Depends(get_db
 
 # ------------------------------------------------------------------ weekly report
 @router.get("/reports/weekly")
-def weekly(week_start: date | None = None, refresh: bool = True, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def weekly(week_start: date | None = None, overall: bool = False, refresh: bool = True, db: Session = Depends(get_db),
+           user: User = Depends(current_user)):
+    """One week's report, or overall=true for everything so far."""
     if refresh:
         outcomes.evaluate_pending(db, services().ctx(user.id).md, user_id=user.id)
-    data = report_mod.build(db, week_start, user.id)
+    data = report_mod.build(db, week_start, user.id, overall=overall)
     db.commit()
     return data
 

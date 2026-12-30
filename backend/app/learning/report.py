@@ -42,12 +42,24 @@ def _rate(xs):
     return round(sum(1 for x in xs if x > 0) / len(xs), 3) if xs else None
 
 
-def build(db: Session, week_start: date | None = None, user_id: str | None = None) -> dict:
-    monday, start, end = week_bounds(week_start)
-    trades = [t for t in db.scalars(select(Trade).where(Trade.user_id == user_id)).all() if start <= aware(t.created_at) < end]
+def _monday(dt: datetime) -> date:
+    d = aware(dt).astimezone(IST).date()
+    return d - timedelta(days=d.weekday())
+
+
+def build(db: Session, week_start: date | None = None, user_id: str | None = None, overall: bool = False) -> dict:
+    """One week's report, or with overall=True the same report over every trade and call so far (plus a week-by-week table)."""
+    all_trades = db.scalars(select(Trade).where(Trade.user_id == user_id)).all()
+    decisions_all = db.scalars(select(Decision).where(Decision.user_id == user_id)).all()
+    if overall:
+        firsts = [aware(x.created_at) for x in [*all_trades, *decisions_all] if x.created_at]
+        start = min(firsts) if firsts else datetime.combine(today_ist(), time(0, 0), IST)
+        monday, end = _monday(start), datetime.now(timezone.utc) + timedelta(days=1)
+    else:
+        monday, start, end = week_bounds(week_start)
+    trades = [t for t in all_trades if start <= aware(t.created_at) < end]
     closed = [t for t in trades if t.status == "closed" and t.r_multiple is not None]
     rs = [t.r_multiple for t in closed]
-    decisions_all = db.scalars(select(Decision).where(Decision.user_id == user_id)).all()
     week = [d for d in decisions_all if start <= aware(d.created_at) < end]
     scored = [d for d in week if d.outcome_status == "evaluated" and d.outcome_r is not None]
     proposals = [d for d in scored if d.decision in ("TAKE", "WAIT", "SKIP")]
@@ -119,11 +131,28 @@ def build(db: Session, week_start: date | None = None, user_id: str | None = Non
             name = phrase(f"setup:{row['setup_id']}").removeprefix("with the ").removesuffix(" setup")
             insights.append(f"Best strategy so far: {name} ({row['all_avg_r']:+.2f}R over {row['all_proposals']} calls).")
     if not insights:
-        insights.append("Not enough scored trades this week yet. Outcomes are scored after each holding period ends.")
+        insights.append(f"Not enough scored trades {'yet' if overall else 'this week yet'}. Outcomes are scored after each holding period ends.")
+
+    by_week = []
+    if overall:  # one row per week, newest first, for weeks that had any trade or call
+        weeks: dict[date, dict] = {}
+        for t in closed:
+            w = weeks.setdefault(_monday(t.created_at), {"r": [], "pnl": 0.0, "calls": 0, "taken": 0})
+            w["r"].append(t.r_multiple)
+            w["pnl"] += t.pnl or 0
+        for d in decisions_all:
+            w = weeks.setdefault(_monday(d.created_at), {"r": [], "pnl": 0.0, "calls": 0, "taken": 0})
+            w["calls"] += 1
+            w["taken"] += int(d.decision == "TAKE")
+        by_week = [{"week_start": k.isoformat(), "trades": len(v["r"]), "win_rate": _rate(v["r"]), "avg_r": _avg(v["r"]),
+                    "total_r": round(sum(v["r"]), 3), "pnl": round(v["pnl"], 0), "calls": v["calls"], "taken": v["taken"]}
+                   for k, v in sorted(weeks.items(), reverse=True)]
 
     return {
+        "period": "overall" if overall else "week",
         "week_start": monday.isoformat(),
-        "week_end": (monday + timedelta(days=6)).isoformat(),
+        "week_end": (today_ist() if overall else monday + timedelta(days=6)).isoformat(),
+        "by_week": by_week,
         "trades": {"count": len(trades), "closed": len(closed), "open": len(trades) - len(closed),
                    "real": sum(1 for t in closed if t.mode == "real"), "paper": sum(1 for t in closed if t.mode == "paper"),
                    "wins": sum(1 for r in rs if r > 0), "losses": sum(1 for r in rs if r <= 0), "win_rate": _rate(rs),
@@ -143,6 +172,6 @@ def build(db: Session, week_start: date | None = None, user_id: str | None = Non
         "equity": equity,
         "discipline": {"overrides": len(overrides), "override_avg_r": _avg([t.r_multiple for t in overrides])},
         "lessons_new": [{"text": l.text, "severity": l.severity} for l in lessons_new],
-        "lessons_active": db.query(Lesson).filter(Lesson.active.is_(True)).count(),
+        "lessons_active": db.query(Lesson).filter(Lesson.active.is_(True), Lesson.user_id == user_id).count(),
         "insights": insights,
     }

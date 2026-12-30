@@ -8,11 +8,14 @@ import Info from "@/components/Info";
 import { useDesk } from "@/components/Shell";
 
 const HELP = {
-  win: { name: "Win rate", what: "Share of closed trades (paper and real) opened this week that made money after charges." },
+  win: { name: "Win rate", what: "Share of closed trades (paper and real) opened in this period that made money after charges." },
   avg: { name: "Average R", what: "Average profit per unit of risk. +1R means you made what you risked; −1R means the stop was hit." },
   lift: { name: "Judge lift", what: "Average R of the Judge's TAKE calls minus the average R of every proposal, using scored outcomes.", use: "Positive means the Judge picks better trades than taking everything the Decision Maker proposes." },
   betrayer: { name: "Betrayer accuracy", what: "When the Betrayer raised a fatal objection, how often the trade would have lost.", use: "High accuracy means its warnings are worth listening to." },
 };
+
+const ALL = "all";
+const weekName = (w: string) => new Date(w).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 
 export default function Report() {
   const { health } = useDesk();
@@ -25,19 +28,26 @@ export default function Report() {
   useEffect(() => {
     if (!week) return;
     setRep(null);
-    api(`/reports/weekly?week_start=${week}`).then(setRep).catch((e) => setErr(e.message));
+    setErr("");
+    api(week === ALL ? "/reports/weekly?overall=true" : `/reports/weekly?week_start=${week}`).then(setRep).catch((e) => setErr(e.message));
   }, [week]);
+  const overall = week === ALL;
+  const span = overall ? "so far" : "this week";
 
   return (
     <>
       <div className="head">
         <div>
-          <h1>Weekly report</h1>
-          <p className="lede">How your trades went, whether the Judge and the Betrayer earn their place, and which strategies are working.</p>
+          <h1>{overall ? "Overall report" : "Weekly report"}</h1>
+          <p className="lede">How your trades went, whether the Judge and the Betrayer earn their place, and which strategies are working.
+            {overall && rep ? ` Everything since ${weekName(rep.week_start)}.` : ""}</p>
         </div>
         {weeks.length > 0 && (
-          <select className="select" style={{ width: "auto" }} value={week} onChange={(e) => setWeek(e.target.value)} aria-label="Week">
-            {weeks.map((w, i) => <option key={w} value={w}>{i === 0 ? "This week" : `Week of ${new Date(w).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`}</option>)}
+          <select className="select" style={{ width: "auto" }} value={week} onChange={(e) => setWeek(e.target.value)} aria-label="Report period">
+            <option value={ALL}>Overall (all time)</option>
+            <optgroup label="By week">
+              {weeks.map((w, i) => <option key={w} value={w}>{i === 0 ? "This week" : `Week of ${new Date(w).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`}</option>)}
+            </optgroup>
           </select>
         )}
       </div>
@@ -59,15 +69,16 @@ export default function Report() {
           <div className="grid-2">
             <div className="stack">
               <section className="panel">
-                <div className="panel-title"><h2>What the week says</h2></div>
+                <div className="panel-title"><h2>{overall ? "What it all says" : "What the week says"}</h2></div>
                 <ul className="insights">{rep.insights.map((s: string) => <li key={s}>{s}</li>)}</ul>
                 {rep.lessons_new.length > 0 && (
                   <div className="lesson-hit" style={{ maxWidth: "none" }}>
-                    <b>New lessons this week:</b>
+                    <b>{overall ? "Lessons learned:" : "New lessons this week:"}</b>
                     <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{rep.lessons_new.map((l: any) => <li key={l.text}>{l.text}</li>)}</ul>
                   </div>
                 )}
               </section>
+              {overall && <WeekByWeek rows={rep.by_week} open={(w: string) => setWeek(w)} known={weeks} />}
               <section className="panel">
                 <div className="panel-title"><h2>Cumulative result</h2><span className="small">Closed trades, in R</span></div>
                 <EquityLine points={rep.equity} />
@@ -79,9 +90,10 @@ export default function Report() {
                     <RBars rows={rep.setups.map((s: any) => ({ label: setupLabel(s.setup_id), value: s.all_avg_r, n: s.all_proposals }))} />
                     <div className="scroll-x" style={{ marginTop: 14 }}>
                       <table className="table">
-                        <thead><tr><th>Strategy</th><th className="r">This week</th><th className="r">Win rate</th><th className="r">All time</th><th>Status</th></tr></thead>
+                        <thead><tr><th>Strategy</th>{overall ? <th className="r">Calls</th> : <th className="r">This week</th>}<th className="r">Win rate</th><th className="r">All time</th><th>Status</th></tr></thead>
                         <tbody>{rep.setups.map((s: any) => (
-                          <tr key={s.setup_id}><td>{setupLabel(s.setup_id)}</td><td className="r num">{rMult(s.week_avg_r)} ({s.week_proposals})</td>
+                          <tr key={s.setup_id}><td>{setupLabel(s.setup_id)}</td>
+                            <td className="r num">{overall ? s.all_proposals : `${rMult(s.week_avg_r)} (${s.week_proposals})`}</td>
                             <td className="r num">{pct(s.all_win_rate)}</td><td className="r num">{rMult(s.all_avg_r)}</td><td>{s.status}</td></tr>
                         ))}</tbody>
                       </table>
@@ -92,7 +104,7 @@ export default function Report() {
             </div>
             <div className="stack">
               <section className="panel">
-                <div className="panel-title"><h2>Calls this week</h2></div>
+                <div className="panel-title"><h2>Calls {span}</h2></div>
                 <div className="facts" style={{ maxWidth: "none" }}>
                   {["TAKE", "WAIT", "SKIP", "NO_SETUP"].map((k) => (
                     <div key={k}><span>{k.replace("_", " ").toLowerCase()}</span><b style={{ fontFamily: "var(--serif)", fontSize: 24, fontWeight: 500 }}>{rep.decisions[k]}</b></div>
@@ -119,5 +131,32 @@ export default function Report() {
         </>
       )}
     </>
+  );
+}
+
+/** Overall view: one row per week, newest first; click a week to open its report. */
+function WeekByWeek({ rows, open, known }: { rows: any[]; open: (w: string) => void; known: string[] }) {
+  if (!rows?.length) return null;
+  return (
+    <section className="panel">
+      <div className="panel-title"><h2>Week by week</h2><span className="small">Closed trades and calls per week</span></div>
+      <div className="scroll-x">
+        <table className="table">
+          <thead><tr><th>Week of</th><th className="r">Trades</th><th className="r">Win rate</th><th className="r">Avg R</th><th className="r">Net P&amp;L</th><th className="r">Calls (taken)</th></tr></thead>
+          <tbody>{rows.map((w) => (
+            <tr key={w.week_start}>
+              <td>{known.includes(w.week_start)
+                ? <button type="button" className="linkish" onClick={() => open(w.week_start)}>{weekName(w.week_start)}</button>
+                : weekName(w.week_start)}</td>
+              <td className="r num">{w.trades}</td>
+              <td className="r num">{pct(w.win_rate)}</td>
+              <td className={`r num ${w.avg_r > 0 ? "up" : w.avg_r < 0 ? "down" : ""}`}>{rMult(w.avg_r)}</td>
+              <td className={`r num ${w.pnl > 0 ? "up" : w.pnl < 0 ? "down" : ""}`}>{rupees(w.pnl)}</td>
+              <td className="r num">{w.calls} ({w.taken})</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </section>
   );
 }
