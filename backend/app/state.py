@@ -147,6 +147,10 @@ def init_services() -> AppServices:
     _svc.gift = GiftNifty(s, contexts.default)
     graph_services.gift = _svc.gift
     _svc.gift.start()
+    from .keepalive import KeepAlive
+
+    _svc.keepalive = KeepAlive(s)
+    _svc.keepalive.start()
     log.info("services ready: data=%s broker=%s llm=%s checkpointer=%s", md.name, broker.name, brains.mode, kind)
     if s.warmup_on_start:
         threading.Thread(target=_warm_up, args=(s, md), name="warm-up", daemon=True).start()
@@ -209,6 +213,8 @@ def shutdown() -> None:
             _svc.news.stop()
         if _svc.gift:
             _svc.gift.stop()
+        if getattr(_svc, "keepalive", None):
+            _svc.keepalive.stop()
     if _pool is not None:
         _pool.close()
     _svc = None

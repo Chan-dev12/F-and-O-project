@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     # --- Alerts (free Telegram bot) -----------------------------------------
     # --- Momentum scanner: alerts when an option premium shoots up (plus a 9:20 opening report) ---
     autowatch_enabled: bool = True  # morning watch list + "entry now" alerts for users who switch it on
+    self_ping_enabled: bool = True  # keep a Render free-plan backend awake by calling its own public /health
+    self_ping_url: str = ""  # defaults to RENDER_EXTERNAL_URL, which Render sets on every web service
+    self_ping_minutes: float = 10.0
     autopilot_enabled: bool = True  # daily autopilot (paper first) for users who switch it on
     market_wrap_enabled: bool = True  # daily market wrap after the close (News tab + Telegram)
     nse_mcp_enabled: bool = True  # NSE's official MCP servers (read-only, informational use only)

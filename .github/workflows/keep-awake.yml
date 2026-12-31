@@ -12,7 +12,9 @@ name: Keep the backend awake
 # run out, Render suspends all free services until the next month. To ping only in market hours instead,
 # change the cron line to "*/10 3-10 * * 1-5" (08:30-16:20 IST on weekdays).
 #
-# GitHub may start scheduled runs a few minutes late when it is busy; an occasional sleep can still happen.
+# GitHub often runs scheduled jobs hours late on quiet repos, so this is only a backup. The backend also pings its
+# own public URL every 10 minutes (app/keepalive.py) once it is up; for the first wake-up after a restart, use an
+# outside pinger such as cron-job.org on /health every 10 minutes.
 
 on:
   schedule:
