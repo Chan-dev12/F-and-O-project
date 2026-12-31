@@ -411,3 +411,22 @@ def test_nothing_found_is_logged_once(client, ap, monkeypatch):
     nothing = [e for e in _rows(AutopilotEvent) if e.kind == "plan" and "nothing worth" in e.message]
     assert len(nothing) == 1
     assert len(suggested) == 1, "suggestions are re-checked at most every 30 minutes"
+
+
+def test_event_in_hold_is_explained_and_not_suggested(client, ap):
+    """A passed pick dropped for an RBI/Fed/results date is shown with its reason, and 'Use this' never offers a hold
+    that the same event would block again (it used to flip between 1 and 2 days)."""
+    from datetime import timedelta
+
+    from app.db import session_scope
+    from app.models import AutopilotCall, AutopilotDay, CalendarEvent
+
+    now = _now(9, 31)
+    with session_scope() as db:  # a market-wide event tomorrow: inside every hold
+        db.add(CalendarEvent(symbol="*", date=now.date() + timedelta(days=1), kind="rbi", note="RBI policy"))
+    client.post("/autopilot/today", headers=H, json=TODAY)
+    ap.run_user(_uid(), now)
+    info = _rows(AutopilotDay)[0].plan_info
+    assert info["recommended"] > 0 and not _rows(AutopilotCall)
+    assert info["left_out"] and all("RBI policy" in x["why"] for x in info["left_out"])
+    assert info["suggestions"] == [], "no setting avoids the event, so nothing is offered"

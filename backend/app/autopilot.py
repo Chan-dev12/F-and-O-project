@@ -80,6 +80,37 @@ def inr(x: float) -> str:
 
 
 
+
+def _choose(items: list[dict], day: date, hold: int, acted: set[str], held: set[str], kept: list) -> tuple[list[dict], list[dict]]:
+    """Which passed picks become calls to watch, and why the others are left out (shown in 'Why no trade yet')."""
+    chosen, left = [], []
+    kept_keys, kept_syms = {c.instrument_key for c in kept}, {c.symbol for c in kept}
+    for it in items:
+        sym = it["symbol"]
+        if it["instrument_key"] in kept_keys:
+            continue
+        why, kind = None, None
+        if sym in acted:
+            why, kind = "already traded, skipped or expired today", "acted"
+        elif sym in held:
+            why, kind = "you already hold a position in it", "held"
+        elif sym in kept_syms or any(x["symbol"] == sym for x in chosen):
+            why, kind = "already watching another contract on it", "dup"
+        elif len(chosen) + len(kept) >= MAX_CALLS:
+            why, kind = f"already watching {MAX_CALLS} calls", "full"
+        else:
+            ev = _events(sym, day, hold)
+            if ev:
+                e = ev[0]
+                what = {"results": f"{sym} results", "rbi": "RBI policy", "fed": "US Fed decision", "budget": "Union Budget"}.get(
+                    e["kind"], e["kind"])
+                why, kind = f"{what} on {date.fromisoformat(e['date']):%d %b} falls inside the {hold}-day hold", "event"
+        if why:
+            left.append({"label": it["label"], "symbol": sym, "why": why, "kind": kind})
+        else:
+            chosen.append(it)
+    return chosen, left
+
 def _mins_between(iso: str, now: datetime) -> float:
     try:
         then = datetime.fromisoformat(iso)
@@ -338,27 +369,15 @@ class Autopilot:
                         kept.append(c)
                     else:
                         db.delete(c)
-            kept_keys = {c.instrument_key for c in kept}
             held = set(journal_state(db, uid)["open_underlyings"])
-            chosen, skipped = [], []
-            for it in res["items"]:
-                if len(chosen) + len(kept) >= MAX_CALLS:
-                    break
-                sym = it["symbol"]
-                if it["instrument_key"] in kept_keys or sym in acted or sym in held or any(x["symbol"] == sym for x in chosen) \
-                        or any(c.symbol == sym for c in kept):
-                    continue
-                ev = _events(sym, day, plan["hold_days"])
-                if ev:
-                    skipped.append(f"{sym} ({ev[0]['kind']} on {ev[0]['date']})")
-                    continue
-                chosen.append(it)
+            chosen, left_out = _choose(res["items"], day, plan["hold_days"], acted, held, kept)
+            skipped = [f"{x['symbol']} ({x['why']})" for x in left_out if x["kind"] == "event"]
             names = []
             info = {"slot": slot, "at": now.isoformat(timespec="minutes"), "symbols": res.get("symbols"),
                     "examined": res.get("examined"), "fitting": res.get("fitting"), "recommended": len(res["items"]),
                     "chosen": len(chosen) + len(kept), "new": len(chosen), "scans": len(row.planned_slots),
                     "blocked": res.get("blocked") or {}, "budget_rejects": res.get("budget_rejects") or {},
-                    "closest": res.get("closest"), "event_skips": skipped, "suggestions": []}
+                    "closest": res.get("closest"), "event_skips": skipped, "left_out": left_out[:8], "suggestions": []}
             for it in chosen:
                 c = AutopilotCall(user_id=uid, day=day, symbol=it["symbol"], underlying_key=it.get("underlying_key") or "",
                                   instrument_key=it["instrument_key"], label=it["label"], kind=it["kind"], strategy=it["strategy"],
@@ -380,7 +399,9 @@ class Autopilot:
                             alert_key=f"ap:plan:{day}:{slot}", C=C)
             elif not kept and (not prev or prev.get("chosen", 0) > 0 or prev.get("slot") is None):
                 # log 'nothing' once when it starts, not every 5 minutes
-                why = (res["not_worth"][0]["why_not"] if res.get("not_worth") else
+                why = ("Passed the checks but left out: " + "; ".join(f"{x['label']}: {x['why']}" for x in left_out[:3]) + "."
+                       if left_out else
+                       res["not_worth"][0]["why_not"] if res.get("not_worth") else
                        (f"Nothing fits: the cheapest ({res['closest']['label']}) needs about {inr(res['closest']['need_capital'])}."
                         if res.get("closest") else "No contract fits today's numbers."))
                 self._event(db, uid, day, "plan", f"{slot}: nothing worth trading for {budget}. {why} Checking again every "
@@ -390,15 +411,23 @@ class Autopilot:
                 info["suggestions"], info["suggested_at"] = prev.get("suggestions") or [], prev["suggested_at"]
             row.plan_info = info
         if not names and not kept and "suggested_at" not in info:
-            info["suggestions"], info["suggested_at"] = self._suggest(C, p, plan, day), now.isoformat(timespec="minutes")
+            info["suggestions"], info["suggested_at"] = self._suggest(C, p, plan, day, uid), now.isoformat(timespec="minutes")
             with session_scope() as db:
                 row = self._today_plan(db, uid, day)
                 if row is not None:
                     row.plan_info = info
         return names
 
-    def _suggest(self, C, p: dict, plan: dict, day: date) -> list[dict]:
-        """Nothing qualified: would other settings find calls today? Tries a few nearby settings (paper-safe info only)."""
+    def _suggest(self, C, p: dict, plan: dict, day: date, uid: str | None = None) -> list[dict]:
+        """Nothing to watch: would other settings find calls today? Tries a few nearby settings and counts only calls the
+        autopilot would really watch (same event, already-traded and already-held rules as the pick), so 'Use this'
+        never offers a call that would be dropped again."""
+        acted: set[str] = set()
+        held: set[str] = set()
+        if uid:
+            with session_scope() as db:
+                acted = {c.symbol for c in self._calls(db, uid, day) if c.status != "watching"}
+                held = set(journal_state(db, uid)["open_underlyings"])
         tries = [("hold", h) for h in (1, 2, 5) if h != plan["hold_days"]]
         if plan["target_pct"] / plan["sl_pct"] > self.s.min_reward_risk + 0.05:
             tries.append(("target", round(self.s.min_reward_risk * plan["sl_pct"], 2)))
@@ -415,11 +444,12 @@ class Autopilot:
             except Exception as exc:
                 log.info("autopilot suggestion %s=%s failed: %s", what, v, exc)
                 continue
-            if res["items"]:
-                best = res["items"][0]
+            usable, _ = _choose(res["items"], day, hold, acted, held, [])
+            if usable:
+                best = usable[0]
                 out.append({"change": f"Hold up to {hold} day{'s' if hold > 1 else ''}" if what == "hold"
                             else f"Target {target:g}% of capital ({self.s.min_reward_risk}x the stop loss)",
-                            "hold_days": hold, "target_pct": target, "calls": len(res["items"]),
+                            "hold_days": hold, "target_pct": target, "calls": len(usable),
                             "best": best["label"], "chance": best["p_target"], "expected": best["expected"]})
         return out
 

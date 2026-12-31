@@ -11,6 +11,7 @@ type Day = { date: string; capital: number; sl_pct: number; target_pct: number; 
 type PlanInfo = {
   slot: string; at: string; symbols?: number; examined?: number; fitting?: number; recommended: number; chosen: number;
   blocked: Record<string, number>; budget_rejects: Record<string, number>; event_skips?: string[];
+  left_out?: { label: string; symbol: string; why: string; kind: string }[];
   suggestions: { change: string; hold_days: number; target_pct: number; calls: number; best: string; chance: number; expected: number }[];
 };
 type Call = {
@@ -179,7 +180,9 @@ export default function Autopilot() {
               )}
             </div>
             {st.calls.length === 0 && (
-              <p className="small">{st.today ? (st.today.planned_slots.length ? "Nothing worth trading for today's numbers yet: see the activity log."
+              <p className="small">{st.today ? (st.today.planned_slots.length ? ((st.today.plan_info?.recommended ?? 0) > 0
+                  ? "A call passed the checks but was left out: see why below."
+                  : "Nothing worth trading for today's numbers yet: see why below.")
                 : `Looks for calls every ${st.rules.scan_minutes || 5} minutes from ${st.rules.plan_slots[0]}${st.market.open ? " (within a minute now)" : ""}.`) : "Set today's numbers to start."}</p>
             )}
             <div className="ap-calls">
@@ -335,6 +338,12 @@ function WhyNoTrade({ st, busy, apply }: { st: State; busy: boolean; apply: (hol
       )}
       {info.fitting === 0 && budget.length > 0 && (
         <ul className="small">{budget.map(([k, n]) => <li key={k}><b>{n}</b> {k}</li>)}</ul>
+      )}
+      {(info.left_out?.length ?? 0) > 0 && (
+        <>
+          <p className="small">{info.left_out!.length === info.recommended ? (info.recommended === 1 ? "It was" : "They were") : "Some were"} left out on purpose:</p>
+          <ul className="small">{info.left_out!.map((x) => <li key={x.label}><b>{x.label}</b>: {x.why}</li>)}</ul>
+        </>
       )}
       {waiting.length > 0 && <p className="small">{waiting.length} call{waiting.length > 1 ? "s are" : " is"} waiting for the chart to confirm an entry (see each card&apos;s note).</p>}
       {skipped.length > 0 && <p className="small">{skipped.length} call{skipped.length > 1 ? "s were" : " was"} dropped: {skipped.map((c) => c.note).filter(Boolean)[0]}</p>}
