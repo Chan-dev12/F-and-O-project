@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     nse_mcp_enabled: bool = True  # NSE's official MCP servers (read-only, informational use only)
     autopilot_unlock_trades: int = 30  # closed autopilot paper trades needed (with net profit) before real orders
     autopilot_last_entry: str = "14:30"  # no new autopilot entries after this time (IST)
+    autopilot_first_scan: str = "09:30"  # first look for calls (after the opening 15 minutes)
+    autopilot_scan_minutes: int = 5  # look for new calls this often until the last entry time
+    autopilot_suggest_minutes: int = 30  # 'settings that would work' is re-checked at most this often (it costs 3-4 extra scans)
     autopilot_order_minutes: int = 10  # an unfilled real entry order is cancelled after this long
     momentum_enabled: bool = True
     momentum_interval_seconds: int = 60

@@ -373,3 +373,41 @@ def test_nothing_found_says_why_and_suggests(client, ap):
     st = client.get("/autopilot", headers=H).json()
     assert st["today"]["plan_info"]["blocked"] == info["blocked"]
 
+
+
+def test_looks_for_calls_every_five_minutes(client, ap, monkeypatch):
+    import app.autopilot as mod
+    from app.models import AutopilotCall, AutopilotDay, AutopilotEvent
+
+    client.post("/autopilot/today", headers=H, json=TODAY)
+    monkeypatch.setattr(mod, "decide", lambda ch, d, t=None: {"action": "WAIT", "setup": None, "reasons": ["x"],
+                                                             "waiting_for": "y", "invalidation": None})
+    scans = []
+    real = ap.plan
+    monkeypatch.setattr(ap, "plan", lambda *a, **k: scans.append(a[-1]) or real(*a, **k))
+    ap.run_user(_uid(), _now(9, 20))
+    ap.run_user(_uid(), _now(9, 31))
+    first = {c.instrument_key: c.id for c in _rows(AutopilotCall) if c.status == "watching"}
+    assert first, [(c.status, c.note) for c in _rows(AutopilotCall)]
+    for h, m in ((9, 33), (9, 36), (9, 41), (14, 31)):
+        ap.run_user(_uid(), _now(h, m))
+    assert scans == ["09:31", "09:36", "09:41"], "before 09:30 / within 5 minutes / after the last entry: no scan"
+    now_watching = {c.instrument_key: c.id for c in _rows(AutopilotCall) if c.instrument_key in first}
+    assert now_watching == first, "calls still recommended keep watching, same row"
+    plans = [e for e in _rows(AutopilotEvent) if e.kind == "plan"]
+    assert len(plans) == 1, "only scans that add calls are logged"
+    assert _rows(AutopilotDay)[0].plan_info["scans"] == 3
+
+
+def test_nothing_found_is_logged_once(client, ap, monkeypatch):
+    import app.autopilot as mod
+    from app.models import AutopilotEvent
+
+    client.post("/autopilot/today", headers=H, json={"capital": 10000, "sl_pct": 2, "target_pct": 4, "hold_days": 3})
+    suggested = []
+    monkeypatch.setattr(ap, "_suggest", lambda *a, **k: suggested.append(1) or [])
+    for m in (31, 36, 41):
+        ap.run_user(_uid(), _now(9, m))
+    nothing = [e for e in _rows(AutopilotEvent) if e.kind == "plan" and "nothing worth" in e.message]
+    assert len(nothing) == 1
+    assert len(suggested) == 1, "suggestions are re-checked at most every 30 minutes"

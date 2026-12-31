@@ -50,7 +50,7 @@ log = logging.getLogger(__name__)
 DEFAULTS = {"on": False, "mode": "paper", "paused": False, "max_trades_per_day": 1, "max_open": 2, "symbols": "",
             "allow_stocks": True, "allow_stock_options": True, "allow_index_options": True, "ai_review": True,
             "real_unlocked_at": None}
-PLAN_SLOTS = ("09:30", "11:30", "13:30")
+PLAN_SLOTS = ("09:30",)  # kept for the API; calls are now looked for every AUTOPILOT_SCAN_MINUTES (see _due_slot)
 MAX_CALLS = 5          # calls watched at once
 RUN_UP_SHARE = 0.5     # the stock/index already covered this share of the move the target needs: too late
 RUN_UP_PCT = 15.0      # fallback when the pick's spot price is unknown: the contract's own price ran up this much
@@ -78,6 +78,14 @@ def inr(x: float) -> str:
         s = ",".join(parts) + "," + tail
     return ("-" if float(x or 0) < 0 else "") + "₹" + s
 
+
+
+def _mins_between(iso: str, now: datetime) -> float:
+    try:
+        then = datetime.fromisoformat(iso)
+        return (now - then).total_seconds() / 60
+    except (TypeError, ValueError):
+        return 1e9
 
 def _hhmm(t: str) -> tuple[int, int]:
     h, m = t.split(":")
@@ -272,13 +280,18 @@ class Autopilot:
             self.check_calls(uid, now, C, p, plan_obj, force)
 
     def _due_slot(self, done: list[str], now: datetime, force: bool) -> str | None:
-        due = None
-        for t in PLAN_SLOTS:
-            if (now.hour, now.minute) >= _hhmm(t):
-                due = t
-        if force and due is None:
-            due = PLAN_SLOTS[0]
-        return due if due and due not in done else None
+        """Look for calls every AUTOPILOT_SCAN_MINUTES from the first scan time until the last entry time."""
+        hm = (now.hour, now.minute)
+        stamp = f"{now.hour:02d}:{now.minute:02d}"
+        if force:
+            return stamp
+        if hm < _hhmm(self.s.autopilot_first_scan) or hm >= _hhmm(self.s.autopilot_last_entry):
+            return None
+        if done:
+            h, m = _hhmm(done[-1])
+            if (now.hour * 60 + now.minute) - (h * 60 + m) < self.s.autopilot_scan_minutes:
+                return None
+        return stamp
 
     def _check_unlock(self, db, uid, day: date, u: User, C) -> None:
         p = prefs(u)
@@ -312,19 +325,28 @@ class Autopilot:
             return []
         with session_scope() as db:
             row = self._today_plan(db, uid, day)
-            row.planned_slots = list(row.planned_slots or []) + [slot]
+            prev = dict(row.plan_info or {})
+            row.planned_slots = list(row.planned_slots or [])[-80:] + [slot]
             calls = self._calls(db, uid, day)
             acted = {c.symbol for c in calls if c.status not in ("watching",)}
+            # Calls still recommended keep watching (with their chart state); the ones that no longer pass are dropped.
+            still = {it["instrument_key"] for it in res["items"]}
+            kept = []
             for c in calls:
                 if c.status == "watching":
-                    db.delete(c)
+                    if c.instrument_key in still:
+                        kept.append(c)
+                    else:
+                        db.delete(c)
+            kept_keys = {c.instrument_key for c in kept}
             held = set(journal_state(db, uid)["open_underlyings"])
             chosen, skipped = [], []
             for it in res["items"]:
-                if len(chosen) >= MAX_CALLS:
+                if len(chosen) + len(kept) >= MAX_CALLS:
                     break
                 sym = it["symbol"]
-                if sym in acted or sym in held or any(x["symbol"] == sym for x in chosen):
+                if it["instrument_key"] in kept_keys or sym in acted or sym in held or any(x["symbol"] == sym for x in chosen) \
+                        or any(c.symbol == sym for c in kept):
                     continue
                 ev = _events(sym, day, plan["hold_days"])
                 if ev:
@@ -334,7 +356,8 @@ class Autopilot:
             names = []
             info = {"slot": slot, "at": now.isoformat(timespec="minutes"), "symbols": res.get("symbols"),
                     "examined": res.get("examined"), "fitting": res.get("fitting"), "recommended": len(res["items"]),
-                    "chosen": len(chosen), "blocked": res.get("blocked") or {}, "budget_rejects": res.get("budget_rejects") or {},
+                    "chosen": len(chosen) + len(kept), "new": len(chosen), "scans": len(row.planned_slots),
+                    "blocked": res.get("blocked") or {}, "budget_rejects": res.get("budget_rejects") or {},
                     "closest": res.get("closest"), "event_skips": skipped, "suggestions": []}
             for it in chosen:
                 c = AutopilotCall(user_id=uid, day=day, symbol=it["symbol"], underlying_key=it.get("underlying_key") or "",
@@ -351,18 +374,23 @@ class Autopilot:
             budget = (f"{inr(plan['capital'])}, stop loss {plan['sl_pct']:g}% ({inr(plan['capital'] * plan['sl_pct'] / 100)}), "
                       f"target {plan['target_pct']:g}% ({inr(plan['capital'] * plan['target_pct'] / 100)})")
             if names:
-                msg = (f"{slot} picks for {budget}: " + ", ".join(names) + ". It enters only when the chart confirms and the "
-                       "AI review agrees." + (f" Left out for events: {', '.join(skipped)}." if skipped else ""))
-                self._event(db, uid, day, "plan", msg, "info", alert_title=f"Autopilot {slot}: {len(names)} call(s) to watch",
+                msg = (f"{slot}: new call{'s' if len(names) > 1 else ''} for {budget}: " + ", ".join(names) + ". It enters only "
+                       "when the chart confirms and the AI review agrees." + (f" Left out for events: {', '.join(skipped)}." if skipped else ""))
+                self._event(db, uid, day, "plan", msg, "info", alert_title=f"Autopilot {slot}: {len(names)} new call(s) to watch",
                             alert_key=f"ap:plan:{day}:{slot}", C=C)
-            else:
+            elif not kept and (not prev or prev.get("chosen", 0) > 0 or prev.get("slot") is None):
+                # log 'nothing' once when it starts, not every 5 minutes
                 why = (res["not_worth"][0]["why_not"] if res.get("not_worth") else
                        (f"Nothing fits: the cheapest ({res['closest']['label']}) needs about {inr(res['closest']['need_capital'])}."
                         if res.get("closest") else "No contract fits today's numbers."))
-                self._event(db, uid, day, "plan", f"{slot}: nothing worth trading for {budget}. {why}", "warn")
+                self._event(db, uid, day, "plan", f"{slot}: nothing worth trading for {budget}. {why} Checking again every "
+                            f"{self.s.autopilot_scan_minutes} minutes.", "warn")
+            fresh = prev.get("suggested_at") and _mins_between(prev["suggested_at"], now) < self.s.autopilot_suggest_minutes
+            if fresh and not chosen and not kept:
+                info["suggestions"], info["suggested_at"] = prev.get("suggestions") or [], prev["suggested_at"]
             row.plan_info = info
-        if not names:
-            info["suggestions"] = self._suggest(C, p, plan, day)
+        if not names and not kept and "suggested_at" not in info:
+            info["suggestions"], info["suggested_at"] = self._suggest(C, p, plan, day), now.isoformat(timespec="minutes")
             with session_scope() as db:
                 row = self._today_plan(db, uid, day)
                 if row is not None:
