@@ -42,6 +42,10 @@ Rules:
   the stock are both falling hard), an event inside the holding period, volatility so high the stop is likely to
   be hit by noise, or a chart signal that contradicts the market picture.
 - Say TAKE when the inputs line up. Do not demand certainty: the stop and the position size already limit the loss.
+- deep_analysis (when present) is a research pass on this exact contract: an estimated win / loss / time-out %, the
+  stock's own record for this move, Greeks and time decay, expiry, daily candles, and a Google Search of the web with
+  its stance and risks. Weigh its points for and against; a web finding or a clearly worse loss % than win % that
+  the other inputs don't explain is a fair reason to SKIP.
 - Judge only from the inputs. Do not invent news, prices or levels. Cite the numbers you use.
 - Reasons are short plain sentences a retail trader understands. Confidence is between 0 and 1."""
 
@@ -98,6 +102,11 @@ def rules_review(ctx: dict) -> dict:
         reasons.append(f"{round(ctx['call']['p_target'] * 100)}% chance of the target first, average +₹{ctx['call']['expected']:,.0f} after charges.")
         if not ctx.get("news"):
             risks.append("No recent news found for this stock: the review could not check for surprises.")
+    deep = ctx.get("deep_analysis") or {}
+    if deep.get("against"):
+        risks.append("Deep analysis: " + deep["against"][0])
+    if deep.get("web_stance") == "against" and deep.get("web"):
+        risks.append("Web research leans against the trade: " + deep["web"])
     conf = 0.0 if skip else min(0.95, 0.35 + ctx["call"]["p_target"])
     return {"decision": "SKIP" if skip else "TAKE", "confidence": round(conf, 2), "market_type": mp.get("label", "unknown"),
             "reasons": reasons[:4], "risks": risks[:3], "by": "rules"}

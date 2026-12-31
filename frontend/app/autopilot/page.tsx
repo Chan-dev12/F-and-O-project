@@ -17,7 +17,15 @@ type PlanInfo = {
 type Call = {
   id: string; symbol: string; label: string; kind: string; direction: number; qty: number; lots: number; lot_size: number;
   entry: number; stop: number; target: number; p_target: number; expected: number; charges: number; max_loss: number; cost: number;
-  exit_by?: string; status: string; note: string; chart: any; review: any; mode?: string; order_id?: string; updated_at?: string;
+  exit_by?: string; status: string; note: string; chart: any; review: any; deep?: Deep | null; mode?: string; order_id?: string; updated_at?: string;
+};
+type Odds = { win: number; loss: number; time: number; n?: number; from?: string };
+type Deep = {
+  at: string; estimate: Odds; basis: string; win_loss_ratio: number | null; for: string[]; against: string[];
+  model: Odds; history: Odds | null; history_recent: Odds | null;
+  greeks: any; expiry: any; candles: any; news_tilt: { for: number; against: number; neutral: number };
+  news: { title: string; link: string; source: string; published_at: string; impact: string; direction: string; why?: string; scope: string }[];
+  web: { summary: string; stance: string; headline: string; risks: string[]; sources: { title: string; url: string; domain: string }[] } | null;
 };
 type State = {
   settings: any; today: Day | null; last_plan: Day | null; calls: Call[];
@@ -186,7 +194,8 @@ export default function Autopilot() {
                 : `Looks for calls every ${st.rules.scan_minutes || 5} minutes from ${st.rules.plan_slots[0]}${st.market.open ? " (within a minute now)" : ""}.`) : "Set today's numbers to start."}</p>
             )}
             <div className="ap-calls">
-              {st.calls.map((c) => <CallCard key={c.id} c={c} />)}
+              {st.calls.map((c) => <CallCard key={c.id} c={c}
+                refresh={() => act(`deep-${c.id}`, () => post<State>(`/autopilot/calls/${c.id}/deep`, {}))} busy={busy === `deep-${c.id}`} />)}
             </div>
             {st.today && <WhyNoTrade st={st} busy={!!busy}
               apply={(hold: number, target: number) => act("today", () => post<State>("/autopilot/today", {
@@ -314,6 +323,105 @@ export default function Autopilot() {
   );
 }
 
+function OddsBar({ o }: { o: Odds }) {
+  const w = Math.round(o.win * 100), l = Math.round(o.loss * 100), t = Math.max(0, 100 - w - l);
+  return (
+    <div className="odds" aria-label={`Win ${w}%, loss ${l}%, time-out ${t}%`}>
+      <div className="odds-bar">
+        <span className="win" style={{ width: `${w}%` }} /><span className="loss" style={{ width: `${l}%` }} /><span className="time" style={{ width: `${t}%` }} />
+      </div>
+      <div className="odds-legend small">
+        <span><i className="win" />Win <b className="num">{w}%</b></span>
+        <span><i className="loss" />Loss <b className="num">{l}%</b></span>
+        <span><i className="time" />Time-out <b className="num">{t}%</b></span>
+      </div>
+    </div>
+  );
+}
+
+const fmtPct = (x?: number | null) => (x == null ? "–" : `${Math.round(x * 100)}%`);
+
+/** Deep analysis of one call: the win/loss estimate and why, web research, news, Greeks, expiry and candles. */
+function DeepPanel({ d, kind, refresh, busy }: { d: Deep; kind: string; refresh: () => void; busy: boolean }) {
+  const g = d.greeks, e = d.expiry, cd = d.candles;
+  const rows: [string, Odds | null | undefined, string][] = [
+    ["Estimate", d.estimate, d.basis],
+    ["Odds model", d.model, "simulated price paths with time decay"],
+    ["Stock's own record", d.history, d.history ? `${d.history.n} past entries since ${d.history.from}` : "not enough candles"],
+    ["Last ~6 months", d.history_recent, d.history_recent ? `${d.history_recent.n} entries` : ""],
+  ];
+  return (
+    <div className="ap-deep">
+      <div className="ap-deep-head">
+        <b>Deep analysis</b>
+        <span className="small muted">as of {new Date(d.at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span>
+        <button type="button" className="btn ghost small" onClick={refresh} disabled={busy}>{busy ? "Refreshing…" : "Refresh"}</button>
+      </div>
+
+      <table className="table small">
+        <thead><tr><th>Win / loss %</th><th className="r">Win</th><th className="r">Loss</th><th className="r">Time-out</th><th>Based on</th></tr></thead>
+        <tbody>{rows.filter(([, o]) => o).map(([name, o, why]) => (
+          <tr key={name}><td>{name === "Estimate" ? <b>{name}</b> : name}</td><td className="r num up">{fmtPct(o!.win)}</td>
+            <td className="r num down">{fmtPct(o!.loss)}</td><td className="r num">{fmtPct(o!.time)}</td><td className="muted">{why}</td></tr>
+        ))}</tbody>
+      </table>
+      {d.win_loss_ratio != null && <p className="small">Win : loss ratio <b className="num">{d.win_loss_ratio}</b> (1 or more means it wins at least as often as it loses). The target pays about 1.8× or more what the stop costs, so it can still pay with fewer wins.</p>}
+
+      <div className="ap-deep-cols">
+        {d.for.length > 0 && <div><h4 className="up">For the trade</h4><ul className="small">{d.for.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
+        {d.against.length > 0 && <div><h4 className="down">Against the trade</h4><ul className="small">{d.against.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
+      </div>
+
+      {d.web && (
+        <section>
+          <h4>Web research <span className={`chip ${d.web.stance === "supports" ? "working" : d.web.stance === "against" ? "not-working" : "thin"}`}>{d.web.stance}</span></h4>
+          {d.web.headline && <p className="small"><b>{d.web.headline}</b></p>}
+          <p className="small ap-web">{d.web.summary}</p>
+          {d.web.risks?.length > 0 && <ul className="small muted">{d.web.risks.map((x, i) => <li key={i}>Risk: {x}</li>)}</ul>}
+          {d.web.sources?.length > 0 && (
+            <p className="small muted">Sources: {d.web.sources.map((x, i) => <span key={x.url}>{i ? " · " : ""}<a href={x.url} target="_blank" rel="noreferrer">{x.domain || x.title}</a></span>)}</p>
+          )}
+        </section>
+      )}
+
+      <section>
+        <h4>News (3 days) <span className="small muted">{d.news_tilt.for} for · {d.news_tilt.against} against · {d.news_tilt.neutral} neutral</span></h4>
+        {d.news.length === 0 ? <p className="small muted">No headlines found for this stock.</p> : (
+          <ul className="small ap-news">{d.news.map((n, i) => (
+            <li key={i}><span className={n.direction === "bullish" ? "up" : n.direction === "bearish" ? "down" : "muted"}>{n.direction || "neutral"}</span>
+              {" · "}<a href={n.link} target="_blank" rel="noreferrer">{n.title}</a> <span className="muted">({n.source}{n.scope === "market" ? ", market-wide" : ""})</span></li>
+          ))}</ul>
+        )}
+      </section>
+
+      {g && (
+        <section>
+          <h4>Greeks <span className="small muted">for the whole position · {g.moneyness}</span></h4>
+          <div className="ap-greeks small">
+            <span>Delta <b className="num">{g.delta}</b><i>₹{Math.abs(g.delta_rupees)} per ₹1 move</i></span>
+            <span>Theta <b className="num">₹{g.theta_day}</b><i>per day</i></span>
+            <span>Vega <b className="num">₹{g.vega_point}</b><i>per 1 IV point</i></span>
+            <span>Gamma <b className="num">{g.gamma}</b></span>
+            <span>IV <b className="num">{g.iv ?? "–"}%</b><i>stock&apos;s own {g.hv ?? "–"}%</i></span>
+            <span>Decay over hold <b className="num">₹{g.decay_over_hold}</b><i>{g.decay_vs_reward != null ? `${Math.round(g.decay_vs_reward * 100)}% of target` : ""}</i></span>
+          </div>
+        </section>
+      )}
+      {e && (
+        <p className="small"><b>Expiry:</b> {new Date(e.expiry + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })} ({e.type}),
+          {" "}{e.dte} days away{e.days_left_at_exit != null ? `; ${e.days_left_at_exit} days left at the latest exit` : ""}.
+          {e.notes.map((n: string) => ` ${n}`)}</p>
+      )}
+      {cd && (
+        <p className="small"><b>Candles (daily):</b> trend {cd.trend}, RSI {cd.rsi}, {cd.up_candles_last5}/5 green last week
+          {cd.return_5d_pct != null ? `, ${cd.return_5d_pct > 0 ? "+" : ""}${cd.return_5d_pct}% in 5 days` : ""}. {cd.pattern}.</p>
+      )}
+      {kind === "EQ" && <p className="small muted">Cash stock: no Greeks or expiry.</p>}
+      <p className="small muted">Estimates, not promises: the past and a model can both miss news, gaps and sudden volatility.</p>
+    </div>
+  );
+}
+
 /** Why the autopilot has no trade yet: what the last pick looked at, why each contract was turned down, and settings that would work. */
 function WhyNoTrade({ st, busy, apply }: { st: State; busy: boolean; apply: (hold: number, target: number) => void }) {
   const d = st.today!, info = d.plan_info;
@@ -412,8 +520,9 @@ function SymbolsField({ value, onSave }: { value: string; onSave: (v: string) =>
   );
 }
 
-function CallCard({ c }: { c: Call }) {
+function CallCard({ c, refresh, busy }: { c: Call; refresh: () => void; busy: boolean }) {
   const [open, setOpen] = useState(false);
+  const [deepOpen, setDeepOpen] = useState(false);
   const [label, tone] = STATUS[c.status] || [c.status, ""];
   const ch = c.chart || {};
   const dec = ch.decision || {};
@@ -437,6 +546,15 @@ function CallCard({ c }: { c: Call }) {
         avg after charges {c.expected >= 0 ? "+" : "−"}{rupees(Math.abs(c.expected))}
         {c.exit_by ? ` · exit by ${new Date(c.exit_by + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}
       </p>
+      {c.deep ? (
+        <div className="ap-odds">
+          <OddsBar o={c.deep.estimate} />
+          <button type="button" className="linklike small" onClick={() => setDeepOpen(!deepOpen)} aria-expanded={deepOpen}>
+            {deepOpen ? "Hide" : "Show"} deep analysis
+          </button>
+        </div>
+      ) : c.status === "watching" ? <p className="small muted">Deep analysis running: web, news, Greeks, expiry, candles…</p> : null}
+      {deepOpen && c.deep && <DeepPanel d={c.deep} kind={c.kind} refresh={refresh} busy={busy} />}
       <p className="ap-note">{c.note}</p>
       {(ch.ok || rv.decision) && (
         <button type="button" className="linklike small" onClick={() => setOpen(!open)} aria-expanded={open}>

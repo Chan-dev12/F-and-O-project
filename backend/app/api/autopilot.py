@@ -48,7 +48,7 @@ def _call(c: AutopilotCall) -> dict:
             "lots": c.lots, "lot_size": c.lot_size, "qty": c.lots * c.lot_size, "entry": c.entry, "stop": c.stop, "target": c.target,
             "p_target": c.p_target, "expected": c.expected, "charges": c.charges, "max_loss": c.max_loss, "cost": c.cost,
             "expiry": c.expiry, "exit_by": c.exit_by.isoformat() if c.exit_by else None, "status": c.status, "note": c.note,
-            "chart": c.chart or {}, "review": c.review or {}, "mode": c.mode, "trade_id": c.trade_id, "order_id": c.order_id,
+            "chart": c.chart or {}, "review": c.review or {}, "deep": c.deep, "mode": c.mode, "trade_id": c.trade_id, "order_id": c.order_id,
             "updated_at": (c.updated_at or c.created_at).astimezone(IST).isoformat(timespec="seconds") if (c.updated_at or c.created_at) else None}
 
 
@@ -197,4 +197,16 @@ def run_now(db: Session = Depends(get_db), user: User = Depends(current_user)):
     if ap is None:
         raise HTTPException(400, "The autopilot is not running on this server.")
     ap.run_user(user.id, now_ist(), force=demo)
+    return _state(db, user)
+
+
+@router.post("/autopilot/calls/{call_id}/deep")
+def refresh_deep(call_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Run the deep analysis again for one call (fresh news, web search, Greeks and candles). Takes 10-30 seconds."""
+    ap = services().autopilot
+    if ap is None:
+        raise HTTPException(400, "The autopilot is not running on this server.")
+    if not ap.refresh_deep(user.id, call_id):
+        raise HTTPException(404, "No such call.")
+    db.expire_all()
     return _state(db, user)

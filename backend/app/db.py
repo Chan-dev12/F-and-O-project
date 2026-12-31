@@ -78,6 +78,8 @@ def init_db() -> None:
         ccols = {c["name"] for c in insp.get_columns("autopilot_calls")}
         if "pick_spot" not in ccols:
             conn.execute(text("ALTER TABLE autopilot_calls ADD COLUMN pick_spot FLOAT"))
+        if "deep" not in ccols:
+            conn.execute(text("ALTER TABLE autopilot_calls ADD COLUMN deep JSON"))
         tcols = {c["name"] for c in insp.get_columns("trades")}
         if "time_stop_at" not in tcols:
             conn.execute(text("ALTER TABLE trades ADD COLUMN time_stop_at TIMESTAMP WITH TIME ZONE"

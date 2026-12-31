@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     autopilot_last_entry: str = "14:30"  # no new autopilot entries after this time (IST)
     autopilot_first_scan: str = "09:30"  # first look for calls (after the opening 15 minutes)
     autopilot_scan_minutes: int = 5  # look for new calls this often until the last entry time
+    autopilot_deep: bool = True  # deep analysis of each new call: web, news, greeks, expiry, candles, the stock's own odds
+    autopilot_deep_web: bool = True  # include a Gemini Google Search pass over the whole web (one call per new pick)
     autopilot_suggest_minutes: int = 30  # 'settings that would work' is re-checked at most this often (it costs 3-4 extra scans)
     autopilot_order_minutes: int = 10  # an unfilled real entry order is cancelled after this long
     momentum_enabled: bool = True

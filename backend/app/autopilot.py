@@ -34,6 +34,7 @@ from sqlalchemy import select
 from .agents.risk_gate import check as gate_check
 from .agents.risk_gate import journal_state
 from .autopilot_ai import market_picture, review
+from .deep_analysis import brief
 from .config import Settings
 from .db import session_scope
 from .engine.structure import _prep, decide, read_chart
@@ -410,6 +411,8 @@ class Autopilot:
             if fresh and not chosen and not kept:
                 info["suggestions"], info["suggested_at"] = prev.get("suggestions") or [], prev["suggested_at"]
             row.plan_info = info
+        if chosen and self.s.autopilot_deep:
+            self._start_deep(C, uid, day, plan, chosen)
         if not names and not kept and "suggested_at" not in info:
             info["suggestions"], info["suggested_at"] = self._suggest(C, p, plan, day, uid), now.isoformat(timespec="minutes")
             with session_scope() as db:
@@ -417,6 +420,63 @@ class Autopilot:
                 if row is not None:
                     row.plan_info = info
         return names
+
+    # ------------------------------------------------------------------ deep analysis
+    deep_inline = False  # tests run it in the same thread
+
+    def _start_deep(self, C, uid: str, day: date, plan: dict, items: list[dict]) -> None:
+        calls = [{**it, "direction": -1 if it["kind"] == "PE" else 1, "hold_days": plan["hold_days"]} for it in items]
+        if self.deep_inline:
+            self._deep(C, uid, day, calls)
+        else:
+            threading.Thread(target=self._deep, args=(C, uid, day, calls), name="autopilot-deep", daemon=True).start()
+
+    def _deep(self, C, uid: str, day: date, calls: list[dict]) -> None:
+        """Web, news, Greeks, expiry, candles and the stock's own record for each new call; saved on the call."""
+        from .deep_analysis import run
+
+        news_svc = None
+        try:
+            from .state import services
+
+            news_svc = services().news
+        except Exception:
+            pass
+        for call in calls:
+            try:
+                deep = run(self.s, C.md, call, day, pool=self.pool, news_svc=news_svc)
+            except Exception as exc:
+                log.warning("deep analysis failed for %s: %s", call.get("label"), exc)
+                continue
+            with session_scope() as db:
+                row = db.scalars(select(AutopilotCall).where(AutopilotCall.user_id == uid, AutopilotCall.day == day,
+                                                             AutopilotCall.instrument_key == call["instrument_key"])).first()
+                if row is None:
+                    continue
+                row.deep = _jsonable(deep)
+                est = deep["estimate"]
+                self._event(db, uid, day, "deep", f"{call['label']}: deep analysis: win {est['win'] * 100:.0f}%, loss "
+                            f"{est['loss'] * 100:.0f}%, time-out {est['time'] * 100:.0f}% ({deep['basis']}). "
+                            f"{len(deep['for'])} point(s) for, {len(deep['against'])} against.", "info", call_id=row.id)
+
+    def refresh_deep(self, uid: str, call_id: str) -> bool:
+        C = self.contexts.get(uid)
+        with session_scope() as db:
+            c = db.get(AutopilotCall, call_id)
+            if c is None or c.user_id != uid:
+                return False
+            call = {"symbol": c.symbol, "underlying_key": c.underlying_key, "instrument_key": c.instrument_key, "label": c.label,
+                    "kind": c.kind, "direction": c.direction, "lots": c.lots, "lot_size": c.lot_size, "entry": c.entry,
+                    "stop": c.stop, "target": c.target, "p_target": c.p_target, "move_to_target_pct": c.move_to_target_pct,
+                    "expiry": c.expiry, "hold_days": c.hold_days, "exit_by": c.exit_by.isoformat() if c.exit_by else None,
+                    "spot": c.pick_spot, "day": c.day}
+            prev = c.deep or {}
+        model, inp = prev.get("model") or {}, prev.get("inputs") or {}
+        call.update(p_stop=model.get("loss"), p_time=model.get("time"), iv=inp.get("iv"), strike=inp.get("strike"),
+                    move_to_stop_pct=inp.get("move_to_stop_pct"), spot=inp.get("spot") or call["spot"])
+        day = call.pop("day")
+        self._deep(C, uid, day, [call])
+        return True
 
     def _suggest(self, C, p: dict, plan: dict, day: date, uid: str | None = None) -> list[dict]:
         """Nothing to watch: would other settings find calls today? Tries a few nearby settings and counts only calls the
@@ -604,6 +664,7 @@ class Autopilot:
             "market": market_picture(daily, self._index_daily(C, cache), c.symbol),
             "news": news,
             "events": _events(c.symbol, day, plan["hold_days"]),
+            "deep_analysis": brief(c.deep),
         }
         rv = review(self.pool if p.get("ai_review", True) else None, ctx)
         c.review = rv
@@ -831,3 +892,22 @@ class Autopilot:
             self._event(db, uid, c.day, "exit", f"{c.label}: exit order FAILED ({res.message}). EXIT THIS POSITION YOURSELF.",
                         "danger", call_id=c.id, alert_title=f"Autopilot exit FAILED: {c.label}",
                         alert_key=f"ap:exitfail:{c.id}:{now:%H%M}", C=C)
+
+
+def _jsonable(x):
+    """Plain JSON types for the database (numpy numbers, dates)."""
+    import numpy as np
+
+    if isinstance(x, dict):
+        return {str(k): _jsonable(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_jsonable(v) for v in x]
+    if isinstance(x, (np.integer,)):
+        return int(x)
+    if isinstance(x, (np.floating,)):
+        return float(x)
+    if isinstance(x, (np.bool_,)):
+        return bool(x)
+    if isinstance(x, (date, datetime)):
+        return x.isoformat()
+    return x

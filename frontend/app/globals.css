@@ -804,3 +804,23 @@ h3 { font-size: 15.5px; font-weight: 600; }
 /* report: week links in the overall view */
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .linkish:hover { opacity: 0.75; }
+
+/* autopilot: win / loss odds and deep analysis */
+.ap-odds { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 6px 0 2px; }
+.odds { flex: 1 1 260px; min-width: 220px; }
+.odds-bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--line); }
+.odds-bar span { display: block; height: 100%; }
+.odds .win { background: var(--gain); } .odds .loss { background: var(--loss); } .odds .time { background: var(--line-2); }
+.odds-legend { display: flex; gap: 14px; margin-top: 4px; color: var(--text-2); }
+.odds-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: 0; }
+.ap-deep { margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card-2); display: grid; gap: 10px; }
+.ap-deep-head { display: flex; align-items: center; gap: 10px; }
+.ap-deep-head .btn { margin-left: auto; }
+.ap-deep h4 { margin: 0 0 4px; font-size: 13px; display: flex; gap: 8px; align-items: center; }
+.ap-deep ul { margin: 0; padding-left: 18px; }
+.ap-deep-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.ap-web { white-space: pre-line; margin: 4px 0; }
+.ap-news li { margin: 3px 0; }
+.ap-greeks { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.ap-greeks span { display: grid; gap: 1px; padding: 6px 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-sm); }
+.ap-greeks i { font-style: normal; font-size: 11px; color: var(--text-3); }

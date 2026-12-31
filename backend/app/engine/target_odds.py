@@ -139,6 +139,7 @@ def target_odds(fits: list[dict], candles: pd.DataFrame, spot: float, hold_days:
             "exp_pnl_lot": round(float(pnl.mean()) * lot, 0),
             "reward_lot": round(abs(target - entry) * lot, 0), "risk_lot": round(abs(entry - stop) * lot, 0),
             "move_to_target_pct": round((math.exp(x_t) - 1) * 100, 2),
+            "move_to_stop_pct": round((math.exp(x_s) - 1) * 100, 2) if x_s is not None else None,
             "daily_move_pct": round(sd * 100, 2),
         }
     return out
