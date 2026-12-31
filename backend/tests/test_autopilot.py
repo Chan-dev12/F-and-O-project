@@ -40,7 +40,10 @@ def ap(client, monkeypatch):
 
     _clean()
     monkeypatch.setattr(api_mod, "_kick", lambda *a, **k: None)  # the tests drive each pass themselves
-    return services().autopilot
+    ap = services().autopilot
+    monkeypatch.setattr(ap, "deep_inline", True)  # deep analysis in the same thread, so tests can read it
+    monkeypatch.setattr("app.deep_analysis._news", lambda svc, sym: [])  # no network in tests
+    return ap
 
 
 def _uid():
@@ -423,10 +426,62 @@ def test_event_in_hold_is_explained_and_not_suggested(client, ap):
 
     now = _now(9, 31)
     with session_scope() as db:  # a market-wide event tomorrow: inside every hold
-        db.add(CalendarEvent(symbol="*", date=now.date() + timedelta(days=1), kind="rbi", note="RBI policy"))
-    client.post("/autopilot/today", headers=H, json=TODAY)
-    ap.run_user(_uid(), now)
+        ev = CalendarEvent(symbol="*", date=now.date() + timedelta(days=1), kind="rbi", note="RBI policy (test)")
+        db.add(ev)
+    try:
+        client.post("/autopilot/today", headers=H, json=TODAY)
+        ap.run_user(_uid(), now)
+    finally:
+        with session_scope() as db:
+            db.query(CalendarEvent).filter(CalendarEvent.note == "RBI policy (test)").delete()
     info = _rows(AutopilotDay)[0].plan_info
     assert info["recommended"] > 0 and not _rows(AutopilotCall)
     assert info["left_out"] and all("RBI policy" in x["why"] for x in info["left_out"])
     assert info["suggestions"] == [], "no setting avoids the event, so nothing is offered"
+
+
+def test_every_new_call_gets_a_deep_analysis_and_the_review_reads_it(client, ap, monkeypatch):
+    import app.autopilot as mod
+    from app.models import AutopilotCall
+
+    client.post("/autopilot/today", headers=H, json=TODAY)
+    monkeypatch.setattr(mod, "decide", lambda ch, d, t=None: {"action": "WAIT", "setup": None, "reasons": ["x"],
+                                                             "waiting_for": "y", "invalidation": None})
+    ap.run_user(_uid(), _now())
+    calls = _rows(AutopilotCall)
+    from app.models import AutopilotDay, AutopilotEvent
+    assert calls, (_rows(AutopilotDay)[0].plan_info, [e.message for e in _rows(AutopilotEvent)])
+    assert all(c.deep for c in calls)
+    for c in calls:
+        d = c.deep
+        est = d["estimate"]
+        assert abs(est["win"] + est["loss"] + est["time"] - 1) < 0.02
+        assert d["model"]["win"] == c.p_target
+        assert d["history"]["n"] > 100, "the stock's own record over the candle history"
+        assert d["candles"]["trend"] in ("up", "down", "sideways")
+        if c.kind in ("CE", "PE"):
+            g = d["greeks"]
+            assert g and (g["delta"] > 0) == (c.kind == "CE") and g["theta_day"] < 0
+            assert d["expiry"]["dte"] >= 0
+    st = client.get("/autopilot", headers=H).json()
+    assert st["calls"][0]["deep"]["estimate"]
+
+    seen = {}
+    monkeypatch.setattr(mod, "review", lambda pool, ctx: seen.update(ctx) or {"decision": "SKIP", "confidence": 0.5,
+                                                                             "market_type": "x", "reasons": ["test"], "risks": [], "by": "rules"})
+    monkeypatch.setattr(mod, "decide", lambda ch, d, t=None: ENTER)
+    ap.run_user(_uid(), _now(10, 15), force=True)
+    assert seen["deep_analysis"]["win"] is not None and "for" in seen["deep_analysis"]
+
+
+def test_deep_refresh_endpoint(client, ap, monkeypatch):
+    import app.autopilot as mod
+
+    client.post("/autopilot/today", headers=H, json=TODAY)
+    monkeypatch.setattr(mod, "decide", lambda ch, d, t=None: {"action": "WAIT", "setup": None, "reasons": ["x"],
+                                                             "waiting_for": "y", "invalidation": None})
+    ap.run_user(_uid(), _now())
+    cid = client.get("/autopilot", headers=H).json()["calls"][0]["id"]
+    r = client.post(f"/autopilot/calls/{cid}/deep", headers=H)
+    assert r.status_code == 200 and next(c for c in r.json()["calls"] if c["id"] == cid)["deep"]["estimate"]
+    assert client.post("/autopilot/calls/nope/deep", headers=H).status_code == 404

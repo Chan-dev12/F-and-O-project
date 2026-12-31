@@ -171,7 +171,8 @@ def find_picks(md, s: Settings, inp: dict, today: date) -> dict:
             "max_loss": round(abs(entry - stop) * qty, 0), "reward": round(abs(target - entry) * qty, 0),
             "charges": round(charges, 0), "expected": round(ev, 0),
             "p_target": o["p_target"], "p_stop": o["p_stop"], "p_time": o["p_time"],
-            "move_to_target_pct": o["move_to_target_pct"], "hold_days": fi.hold_days, "exit_by": exit_by.isoformat(),
+            "move_to_target_pct": o["move_to_target_pct"], "move_to_stop_pct": o.get("move_to_stop_pct"),
+            "iv": f.get("iv"), "hold_days": fi.hold_days, "exit_by": exit_by.isoformat(),
         }
         if ev > 0 and o["p_target"] >= MIN_CHANCE:
             if per.get(sym, 0) < PER_SYMBOL and len(good) < MAX_PICKS:

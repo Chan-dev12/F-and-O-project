@@ -384,6 +384,7 @@ class AutopilotCall(Base):
     cost: Mapped[float] = mapped_column(Float, default=0.0)
     move_to_target_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
     pick_spot: Mapped[float | None] = mapped_column(Float, nullable=True)  # the stock/index price when picked
+    deep: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # deep analysis: web, news, greeks, expiry, candles, odds
     expiry: Mapped[str | None] = mapped_column(String(10), nullable=True)
     dte: Mapped[int | None] = mapped_column(Integer, nullable=True)
     hold_days: Mapped[int] = mapped_column(Integer, default=3)

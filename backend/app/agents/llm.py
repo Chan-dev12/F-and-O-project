@@ -222,6 +222,37 @@ class GeminiPool:
         return None
 
 
+    def web_search(self, prompt: str, models: list[str] | None = None) -> dict | None:
+        """One Gemini call with Google Search turned on, so the answer can draw on the whole web, not only news feeds.
+        Returns {"text", "sources": [{"title", "url", "domain"}], "queries", "model"}, or None if every key/model failed."""
+        if not self.keys:
+            return None
+        from google import genai
+        from google.genai import types
+
+        cfg = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.2)
+        for model_name, key in self._attempts(models or self.settings.gemini_model_list):
+            try:
+                res = genai.Client(api_key=key).models.generate_content(model=model_name, contents=prompt, config=cfg)
+                text = (res.text or "").strip()
+                if not text:
+                    raise LLMUnavailable("empty response")
+                gm = res.candidates[0].grounding_metadata if res.candidates else None
+                sources, seen = [], set()
+                for ch in (gm.grounding_chunks or []) if gm else []:
+                    w = ch.web
+                    if w and w.uri and w.uri not in seen:
+                        seen.add(w.uri)
+                        sources.append({"title": w.title or w.domain or "source", "url": w.uri, "domain": w.domain or w.title or ""})
+                self.last_used = {"model": model_name, "key": mask(key)}
+                return {"text": text, "sources": sources[:8], "queries": list(gm.web_search_queries or [])[:5] if gm else [],
+                        "model": model_name}
+            except Exception as exc:
+                self._mark(key, _classify(exc))
+                log.warning("Gemini web search failed (%s, %s): %s", model_name, mask(key), str(exc)[:200])
+        return None
+
+
 def offline_stream(text: str, agent: str, emit: Emit, delay: float) -> str:
     """Offline mode: 'streams' pre-written text in small chunks so the UI behaves the same."""
     words = text.split(" ")
