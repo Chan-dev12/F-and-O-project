@@ -26,7 +26,7 @@ type State = {
   real: { ready: boolean; reason: string; broker_live: boolean; orders_enabled: boolean };
   open_trades: { id: string; contract: string; mode: string; entry: number; stop: number; target: number; qty: number; exit_by?: string }[];
   running: boolean; last_tick?: string; started_at?: string; last_error?: string; market: { open: boolean; data_mode: string };
-  rules: { min_reward_risk: number; last_entry: string; plan_slots: string[]; option_stop_pct: number; stock_stop_atr: number;
+  rules: { min_reward_risk: number; last_entry: string; plan_slots: string[]; scan_minutes?: number; option_stop_pct: number; stock_stop_atr: number;
     unlock_trades: number; order_minutes: number };
 };
 
@@ -117,7 +117,8 @@ export default function Autopilot() {
                 </div>
                 <p className="small">
                   Each trade risks at most {rupees(st.today.max_loss)} to aim for {rupees(st.today.target_rupees)} ({st.today.target_r}× the risk).
-                  Picks at {st.rules.plan_slots.join(", ")}{st.today.planned_slots.length ? ` (done: ${st.today.planned_slots.join(", ")})` : ""};
+                  Looks for calls every {st.rules.scan_minutes || 5} minutes from {st.rules.plan_slots[0]}
+                  {st.today.planned_slots.length ? ` (last check ${st.today.planned_slots[st.today.planned_slots.length - 1]}, ${st.today.planned_slots.length} today)` : ""};
                   no new entries after {st.rules.last_entry}.
                 </p>
                 <button className="btn ghost small" type="button" disabled={!!busy}
@@ -179,7 +180,7 @@ export default function Autopilot() {
             </div>
             {st.calls.length === 0 && (
               <p className="small">{st.today ? (st.today.planned_slots.length ? "Nothing worth trading for today's numbers yet: see the activity log."
-                : `Calls are picked at ${st.rules.plan_slots[0]}${st.market.open ? " (within a minute now)" : ""}.`) : "Set today's numbers to start."}</p>
+                : `Looks for calls every ${st.rules.scan_minutes || 5} minutes from ${st.rules.plan_slots[0]}${st.market.open ? " (within a minute now)" : ""}.`) : "Set today's numbers to start."}</p>
             )}
             <div className="ap-calls">
               {st.calls.map((c) => <CallCard key={c.id} c={c} />)}
@@ -323,7 +324,7 @@ function WhyNoTrade({ st, busy, apply }: { st: State; busy: boolean; apply: (hol
     <div className="ap-why" aria-label="Why no trade yet">
       <h3>Why no trade yet</h3>
       <p className="small">
-        Last pick at {info.slot}: {info.symbols ?? "?"} symbols, {info.examined ?? "?"} contracts checked,
+        Last check at {info.slot}: {info.symbols ?? "?"} symbols, {info.examined ?? "?"} contracts checked,
         {" "}{info.fitting ?? 0} fit {rupees(d.capital)} with a {rupees(d.max_loss)} stop loss, <b>{info.recommended}</b> passed the safety checks
         {info.chosen ? `, ${info.chosen} on the watch list` : ""}.
       </p>

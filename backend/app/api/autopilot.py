@@ -87,7 +87,7 @@ def _state(db: Session, user: User) -> dict:
         "running": bool(ap and ap.running), "last_tick": ap.last_tick if ap else None,
         "started_at": ap.started_at if ap else None, "last_error": ap.last_error if ap else None,
         "market": {"open": market_open(), "data_mode": C.data_mode},
-        "rules": {"min_reward_risk": s.min_reward_risk, "last_entry": s.autopilot_last_entry, "plan_slots": list(PLAN_SLOTS),
+        "rules": {"min_reward_risk": s.min_reward_risk, "last_entry": s.autopilot_last_entry, "plan_slots": list(PLAN_SLOTS), "scan_minutes": s.autopilot_scan_minutes,
                   "option_stop_pct": s.option_stop_pct, "stock_stop_atr": s.futures_stop_atr, "unlock_trades": s.autopilot_unlock_trades,
                   "order_minutes": s.autopilot_order_minutes},
     }
@@ -121,7 +121,7 @@ def set_today(body: TodayIn, db: Session = Depends(get_db), user: User = Depends
         db.add(d)
     else:
         d.capital, d.sl_pct, d.target_pct, d.hold_days, d.updated_at = body.capital, body.sl_pct, body.target_pct, body.hold_days, utcnow()
-        d.planned_slots = []  # new numbers: pick again
+        d.planned_slots, d.plan_info = [], None  # new numbers: pick again
         for c in db.scalars(select(AutopilotCall).where(AutopilotCall.user_id == user.id, AutopilotCall.day == today,
                                                         AutopilotCall.status == "watching")).all():
             db.delete(c)
