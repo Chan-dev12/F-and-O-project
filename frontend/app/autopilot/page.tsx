@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { api, post } from "@/lib/api";
+import { API_URL, api, post } from "@/lib/api";
 import { clock, pct, price, rupees, when } from "@/lib/format";
 import { useDesk } from "@/components/Shell";
 
@@ -383,8 +383,9 @@ function EngineHealth({ st }: { st: State }) {
       {stale ? `The engine hasn't checked the market since ${st.last_tick ? clock(st.last_tick, false) : "the server started"}. `
         : `The server was asleep and only woke up at ${clock(st.started_at!, false)}, so the autopilot missed the market before that. `}
       On Render&apos;s free plan the backend sleeps after about 15 minutes with no visitors, and nothing trades while it sleeps.
-      Keep it awake in market hours with the <b>keep-awake</b> GitHub Action (set the <code>BACKEND_URL</code> repository variable), or a free pinger
-      such as cron-job.org calling <code>/health</code> every 10 minutes.
+      The backend now keeps itself awake once it is up, but it needs one outside wake-up after each restart. GitHub&apos;s scheduled
+      keep-awake job is not reliable for this (GitHub runs it hours late). Add a free job at <b>cron-job.org</b> that calls
+      {" "}<code>{API_URL}/health</code> every 10 minutes.
     </p>
   );
 }
